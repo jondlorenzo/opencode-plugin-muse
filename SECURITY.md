@@ -4,7 +4,7 @@
 
 Report privately through this repository's advisory form:
 
-https://github.com/jond34/opencode-plugin-muse/security/advisories/new
+https://github.com/jondlorenzo/opencode-plugin-muse/security/advisories/new
 
 Please do not open a public issue for a security report. Advisories stay
 visible to the maintainer until they are published, which gives a fix a chance

@@ -76,7 +76,7 @@ and make the allowance warning skip a window that has already reset.
 
 Published 2026-11-25 from commit `0f04fbd`, tag `v1.1.0`, through the `publish`
 workflow's staged path (run
-[45695226723](https://github.com/jond34/opencode-plugin-muse/actions/runs/45695226723)):
+[45695226723](https://github.com/jondlorenzo/opencode-plugin-muse/actions/runs/45695226723)):
 
 ```text
 tarball shasum   b4badf06c5248148cd30b1a0ba36a8603013562d
