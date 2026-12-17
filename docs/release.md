@@ -165,7 +165,7 @@ publish is not completed within **2 days**. Create the configuration when a
 release is ready to stage, not weeks in advance. These are npm-side facts, not
 repo-side checks.
 
-The repository is **PUBLIC** (`jond34/opencode-plugin-muse`), so repository
+The repository is **PUBLIC** (`jondlorenzo/opencode-plugin-muse`), so repository
 visibility does not block provenance. Trusted publishing with `id-token: write`
 generates it automatically at stage time; do not add `--provenance` to the
 workflow. Stage-only is an owner-side setting: the repository can record it and

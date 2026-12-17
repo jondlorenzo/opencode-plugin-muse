@@ -3,10 +3,10 @@
   "version": "1.2.0",
   "description": "Use Muse models in opencode through the signed-in muse CLI. Republished build of @rasyid_rafi/opencode-muse with five patches.",
   "license": "MIT",
-  "homepage": "https://github.com/jond34/opencode-plugin-muse#readme",
+  "homepage": "https://github.com/jondlorenzo/opencode-plugin-muse#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jond34/opencode-plugin-muse.git"
+    "url": "git+https://github.com/jondlorenzo/opencode-plugin-muse.git"
   },
   "type": "module",
   "main": "./dist/index.js",

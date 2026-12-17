@@ -5,7 +5,7 @@ appears as the `muse` provider; every request runs through the signed-in `muse`
 CLI.
 
 [![npm version](https://img.shields.io/npm/v/@jonathand34/opencode-plugin-muse?label=npm)](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse)
-[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jond34/opencode-plugin-muse/blob/main/LICENSE)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/LICENSE)
 ![tested pair](https://img.shields.io/badge/tested-opencode%202.4.6%20%C2%B7%20muse%201.4.28-lightgrey)
 
 ## Install
@@ -40,7 +40,7 @@ export { default } from "@jonathand34/opencode-plugin-muse";
 Unofficial: not affiliated with, endorsed by, or supported by Meta or opencode.
 MIT.
 
-![opencode's model picker filtered to Muse Ember, then a turn that reads notes.md, runs ./count.sh through opencode's shell tool, and answers "notes.md has 7 lines"](https://raw.githubusercontent.com/jond34/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
+![opencode's model picker filtered to Muse Ember, then a turn that reads notes.md, runs ./count.sh through opencode's shell tool, and answers "notes.md has 7 lines"](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
 
 ## What you don't get
 
@@ -169,7 +169,7 @@ with `bun run doctor --trust-hooks`; `MUSE_ALLOW_PROJECT_HOOKS=1` accepts one fo
 a run. Second, the plugin pins no permission profile and cannot read the posture
 its own session runs under; no stable MSP method exposes that state to a client.
 
-The measured posture is in [docs/approval.md](https://github.com/jond34/opencode-plugin-muse/blob/main/docs/approval.md).
+The measured posture is in [docs/approval.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/approval.md).
 
 ## Native history
 
@@ -183,7 +183,7 @@ compaction decision; Muse owns the native inference transcript between
 compactions. The native session is a cache, and the digest is both the portable
 fallback and the summary, so a model switch, a dropped window, or a refused
 resume still has the facts. A dropped native session costs a reseed, not the
-conversation. Evidence: [docs/native-history-evidence.md](https://github.com/jond34/opencode-plugin-muse/blob/main/docs/native-history-evidence.md).
+conversation. Evidence: [docs/native-history-evidence.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/native-history-evidence.md).
 
 ## Environment
 
@@ -246,13 +246,13 @@ bash scripts/repro.sh    # rebuild and compare against the recorded hash
 
 `bun test` adds the live suites, which spawn a real `muse serve` host and need a
 logged-in CLI. The reproducible build and publish gates are in
-[docs/release.md](https://github.com/jond34/opencode-plugin-muse/blob/main/docs/release.md).
+[docs/release.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/release.md).
 
 ## Credit
 
 MIT throughout. The base is
 [`@rasyid_rafi/opencode-muse`](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse)
-0.1.9; [CREDITS.md](https://github.com/jond34/opencode-plugin-muse/blob/main/CREDITS.md)
+0.1.9; [CREDITS.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/CREDITS.md)
 records the base commit, each diff, and why the differences live in
 a separate package. The effort handling follows
 [pgquiles/opencode-muse](https://github.com/pgquiles/opencode-muse); the session
@@ -265,4 +265,4 @@ no prompt text, tool output, or file contents). No telemetry.
 
 ## Licence
 
-MIT, same as upstream. See `LICENSE` and [CREDITS.md](https://github.com/jond34/opencode-plugin-muse/blob/main/CREDITS.md).
+MIT, same as upstream. See `LICENSE` and [CREDITS.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/CREDITS.md).
