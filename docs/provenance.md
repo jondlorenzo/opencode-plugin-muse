@@ -101,8 +101,9 @@ cd20795318b8d13bbbc2ef88ec1225b9bd293fddd24b06d6d39617ce26f802a0
 tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
 hash. Earlier 1.2.0 candidates (`027f9ae1…`, 168 files, SDK 1.4.25 pin, before
 the renderer rewrite and pin bump; `0c2af598…`, 212 files, before the
-comment-only ponytail markers, which tsc preserves in emit) are not this tree;
-a stage must be approved before a tarball record exists.
+comment-only ponytail markers, which tsc preserves in emit) are not this tree.
+Published `1.2.0` from tag `v1.2.0` (commit `e6ab1a8`) with that hash. The
+documentation-only `1.2.1` release keeps the same hash.
 
 Historical tree (base + patches 1-5) at `bcfabcb`, earlier record:
 
