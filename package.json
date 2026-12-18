@@ -1,6 +1,6 @@
 {
   "name": "@jonathand34/opencode-plugin-muse",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Use Muse models in opencode through the signed-in muse CLI. Republished build of @rasyid_rafi/opencode-muse with five patches.",
   "license": "MIT",
   "homepage": "https://github.com/jondlorenzo/opencode-plugin-muse#readme",

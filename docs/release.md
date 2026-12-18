@@ -6,16 +6,20 @@ publish, a staged upload, a tag, or a push.
 
 ## Current public state
 
-- npm `latest` is `1.1.0`, published 2026-11-25 from commit
-  `0f04fbd9245da10bc42a40c572429bd2bb7c6b16`. The tags are `v0.1.12`, `v1.0.0`,
-  `v1.0.1`, and `v1.1.0`; `v1.0.0`, `v1.0.1`, and `v1.1.0` have immutable
-  GitHub Releases. The tree is `1.2.0`, prepared and not yet published: it
-  carries the transcript-renderer rewrite (suffix retention with loss
-  accounting), the media pipeline, and the pin bump to `@muse-code/sdk` 1.4.28
-  / `@opencode/plugin` 2.4.6, live-smoked on OpenCode 2.4.6 / Muse CLI 1.4.28
-  on 2026-12-08. `restart-live`, `fork-live`, and `model-live` pass on that
-  pair; `containment-live`'s tool-call turn was quota-blocked (429, reset
+- npm `latest` is `1.2.1`, a documentation-only release from tag `v1.2.1`:
+  it publishes the corrected repository and homepage links
+  (`jondlorenzo/opencode-plugin-muse`) and the README pins for `1.2.1`. It
+  carries the same `dist/` as `1.2.0` (212 files, hash
+  `cd20795318b8d13bbbc2ef88ec1225b9bd293fddd24b06d6d39617ce26f802a0`).
+- `1.2.0`, published 2026-12-09 from tag `v1.2.0` (commit `e6ab1a8`), carries
+  the transcript-renderer rewrite (suffix retention with loss accounting), the
+  media pipeline, and the pin bump to `@muse-code/sdk` 1.4.28 /
+  `@opencode/plugin` 2.4.6, live-smoked on OpenCode 2.4.6 / Muse CLI 1.4.28 on
+  2026-12-08. `restart-live`, `fork-live`, and `model-live` pass on that pair;
+  `containment-live`'s tool-call turn was quota-blocked (429, reset
   2026-12-09T03:15:47Z) after its tool-listing turn proved bridge-only tools.
+- The tags are `v0.1.12`, `v1.0.0`, `v1.0.1`, `v1.1.0`, `v1.2.0`, and
+  `v1.2.1`; `v1.0.0`, `v1.0.1`, and `v1.1.0` have immutable GitHub Releases.
 - `1.1.0` adds the `/connect` `Muse Agent` row and the login status built on
   it; its record and hashes are in [`provenance.md`](provenance.md).
 - `1.0.1` is documentation-only: no source, `dist/`, dependency, export,
@@ -41,9 +45,9 @@ publish, a staged upload, a tag, or a push.
   then.
 - `docs/integration-landscape.md` is an owner-modified file and is deliberately
   not part of a release commit.
-- The published version is `1.1.0`; the tree is `1.2.0`, not yet published. The
-  public API below is unchanged from `1.0.0`. npm, the tag, the provenance
-  attestation, and the immutable Release all name the same commit.
+- The published version is `1.2.1`; `1.2.1` is documentation-only and ships the
+  same `dist/` as `1.2.0`. The public API below is unchanged from `1.0.0`. npm,
+  the tag, the provenance attestation, and the Release all name the same commit.
 
 ## Watch item
 

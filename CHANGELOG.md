@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1
+
+Documentation-only patch. No source, `dist/`, dependency, or export changes; the
+`.`, `./tui`, provider id, `MUSE_*` variables, and model behaviour are the same as
+`1.2.0`.
+
+- The repository and homepage links now point to
+  `github.com/jondlorenzo/opencode-plugin-muse`; the npm page no longer links to
+  the deleted `jond34` account.
+- The install and config pins name `1.2.1`.
+
 ## 1.2.0
 
 ### Fixed
