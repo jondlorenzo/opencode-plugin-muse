@@ -160,20 +160,20 @@
     },
     {
       "id": "opencode-53356",
-      "claim": "The turn-cap request is still open",
+      "claim": "The turn-cap request was closed as completed",
       "url": "https://github.com/anomalyco/opencode/issues/53356",
-      "quote": "state open",
+      "quote": "state closed, reason completed",
       "version": "2.4.1",
       "check": {
         "kind": "github-issue",
         "repo": "anomalyco/opencode",
         "number": 53356,
-        "state": "open"
+        "state": "closed"
       },
-      "as_of": "2026-11-24",
+      "as_of": "2026-12-18",
       "label": "#53356",
-      "quote_md": "state `open`",
-      "claim_md": "The turn-cap request is still open"
+      "quote_md": "state `closed`, reason `completed`",
+      "claim_md": "The turn-cap request was closed as completed"
     },
     {
       "id": "opencode-63257",
@@ -263,21 +263,21 @@
     },
     {
       "id": "opencode-64093",
-      "claim": "A second core sandbox PR is open and draft",
+      "claim": "A second core sandbox PR closed while still a draft",
       "url": "https://github.com/anomalyco/opencode/pull/64093",
-      "quote": "state open, draft true",
+      "quote": "state closed, draft true",
       "version": "2.4.1",
       "check": {
         "kind": "github-pr",
         "repo": "anomalyco/opencode",
         "number": 64093,
-        "state": "open",
+        "state": "closed",
         "draft": true
       },
-      "as_of": "2026-11-24",
+      "as_of": "2026-12-18",
       "label": "#64093",
-      "quote_md": "state `open`, draft `true`",
-      "claim_md": "A second core sandbox PR is open and draft"
+      "quote_md": "state `closed`, draft `true`",
+      "claim_md": "A second core sandbox PR closed while still a draft"
     },
     {
       "id": "sep-2663",
