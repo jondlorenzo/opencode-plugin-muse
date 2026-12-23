@@ -2,6 +2,7 @@ import type { LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/pr
 import type { HarnessEvent, HarnessFailure, HarnessToolBridge, HarnessToolResult } from "./contract/index.js";
 import type { LanguageAdapter, LanguageSession } from "./language.js";
 import type { Action, Level, RenderMemory } from "./render-plan.js";
+import type { HistoryInput } from "./history.js";
 import type { HistoryCompactedEvent } from "./session.js";
 import type { TruncationKind } from "./transcript.js";
 import { StreamConverter } from "./convert.js";
@@ -355,6 +356,30 @@ export class LiveSession {
         this.nativePreambleHash !== (current.length > 0 ? sha256(current) : "")) ||
       (this.restoredUndeliveredPreamble && current.length === 0)
     );
+  }
+
+  /**
+   * The session-state half of `HistoryInput`, snapshotted before a rebuild
+   * this step may trigger replaces this session: the rebuilt session's own
+   * flags would erase the cause (Muse compaction, pressure, agent switch)
+   * the seed must be named after. A native checkpoint suppresses all three
+   * here, once: rebuilding it would close the session holding the history.
+   */
+  historyState(
+    preamble: string,
+  ): Pick<
+    HistoryInput,
+    "nativeHasHistory" | "resumed" | "resumeFallback" | "compactionPending" | "pressure" | "agentSwitch"
+  > {
+    const checkpoint = this.nativeCheckpointValue;
+    return {
+      nativeHasHistory: this.nativeHasHistoryValue,
+      resumed: this.resumed,
+      resumeFallback: this.resumeFallback,
+      compactionPending: checkpoint ? false : this.compactionPendingValue,
+      pressure: checkpoint ? false : this.pressureReseed,
+      agentSwitch: !checkpoint && this.preambleSwitchPending(preamble),
+    };
   }
 
   /**
@@ -1237,6 +1262,23 @@ export class MuseSessionRegistry {
    */
   async rememberDeliveredPreamble(sessionID: string, delivered: boolean): Promise<void> {
     await this.store?.set(storeKey(sessionID, ":preamble"), delivered ? "1" : "").catch(() => undefined);
+  }
+
+  /**
+   * Persist what one admitted step delivered: the transcript fingerprints
+   * and whether a non-empty preamble reached the native session, so a
+   * restart can tell an agent switched to none while closed (clearance
+   * still owed). A restored-undelivered flag reports itself until the
+   * clearance travels or the owed rebuild lands, so this cannot erase what
+   * is still owed.
+   */
+  async recordStep(
+    sessionID: string,
+    live: LiveSession,
+    fingerprints: readonly string[],
+  ): Promise<void> {
+    await this.rememberTranscript(sessionID, fingerprints);
+    await this.rememberDeliveredPreamble(sessionID, live.deliveredPreambleNonEmpty);
   }
 
   async rememberTranscript(sessionID: string, fingerprints: readonly string[]): Promise<void> {

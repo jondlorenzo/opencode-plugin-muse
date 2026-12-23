@@ -373,7 +373,6 @@ export class MuseLanguageModel implements LanguageModelV3 {
     // rewritten its native history without opencode knowing. A full seed into
     // the same session would only add tokens, so the session is rebuilt at the
     // next user turn below.
-    const pressure = live.pressureReseed;
     let wasFresh = live.isFresh;
     // The slice baseline is local until the turn is admitted. Committing
     // `promptLength`/`markSeen` first would make a refused first step look
@@ -443,25 +442,18 @@ export class MuseLanguageModel implements LanguageModelV3 {
       });
       return { identity: seedIdentityFor(probe.text), chars: probe.text.length };
     };
-    // A native checkpoint already holds the history. Rebuilding it here would
-    // close the session Muse is holding the history in, so pressure and a
-    // Muse-side compaction are not reasons to reseed.
-    const pendingCompaction = live.nativeCheckpoint ? false : live.compactionPending;
-    const pendingPressure = live.nativeCheckpoint ? false : pressure;
+    // Snapshot the session-state half of the history decision before the
+    // rebuild below replaces `live` (see LiveSession.historyState for the
+    // checkpoint suppression and the agent-switch signal: a preamble
+    // travelling in the turn does not displace a held prompt, measured
+    // 2026-12-22, and steps that deliver no user turn defer the switch).
+    const historyState = live.historyState(preamble);
     const deliveringUser = pendingUserTurns(fresh) !== undefined;
-    // An agent switch under a natively-held developer prompt (see
-    // LiveSession.preambleSwitchPending): a preamble travelling in the turn
-    // does not displace the held prompt (measured 2026-12-22: the canary held
-    // in both reps), so the native session is rebuilt and reseeded under the
-    // new prompt. Steps that deliver no user turn (tool results, the step
-    // cap) defer this: the mismatch survives them, so the next user turn
-    // still rebuilds.
-    const preambleSwitch = !live.nativeCheckpoint && live.preambleSwitchPending(preamble);
     if (
       !live.hasActiveTurn &&
       deliveringUser &&
       !live.nativeCheckpoint &&
-      (pendingCompaction || pendingPressure || preambleSwitch)
+      (historyState.compactionPending || historyState.pressure || historyState.agentSwitch)
     ) {
       await rebuild();
       reseed = true;
@@ -581,16 +573,11 @@ export class MuseLanguageModel implements LanguageModelV3 {
         // whole conversation, tool calls and results included.
         const decision = decideHistory({
           fresh: wasFresh,
-          nativeHasHistory: live.nativeHasHistory,
+          ...historyState,
           reseed,
-          resumed: live.resumed,
-          resumeFallback: live.resumeFallback,
           nativeMissing,
           reconciliation: verdict,
           toolOnly,
-          compactionPending: pendingCompaction,
-          pressure: pendingPressure,
-          agentSwitch: preambleSwitch,
           promptHasHistory: promptHasHistory(options.prompt),
         });
         seedFull = decision.mode === "full";
@@ -717,12 +704,9 @@ export class MuseLanguageModel implements LanguageModelV3 {
     }
     live.promptLength = options.prompt.length;
     live.markSeen();
-    await this.registry.rememberTranscript(sessionID, fingerprints);
-    // Record whether a non-empty preamble was delivered, so a restart can
-    // tell an agent switched to none while closed (clearance still owed). A
-    // restored-undelivered flag reports itself until the clearance travels or
-    // the owed rebuild lands, so this cannot erase what is still owed.
-    await this.registry.rememberDeliveredPreamble(sessionID, live.deliveredPreambleNonEmpty);
+    // Persist what this step delivered (transcript fingerprints and whether
+    // a non-empty preamble reached the native session) for a restart.
+    await this.registry.recordStep(sessionID, live, fingerprints);
     // A steered step never reached the admission block, so it still needs a
     // plan for the row. It is not gated: the turn was already running.
     const budgetForRow =
