@@ -238,8 +238,12 @@ describe("the context toast (P-49: unachievable loss only)", () => {
       omittedBodyChars: written.omittedBodyChars,
       level: written.level,
     });
-    const info = await stat(path);
-    expect(info.mode & 0o077).toBe(0);
+    // POSIX mode bits are not modelled by Windows ACLs (ledger row U23);
+    // the disclosed-fields assertion above is the part Windows can check.
+    if (process.platform !== "win32") {
+      const info = await stat(path);
+      expect(info.mode & 0o077).toBe(0);
+    }
   });
 
   test("a throwing toast leaves the slot for the next poll", async () => {
