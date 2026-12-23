@@ -83,7 +83,7 @@ describe("prompt policy", () => {
     const session = live(true);
     expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
     expect(session.consumePreamble("")).toBe("");
-    expect(session.preambleWouldPrepend("")).toBe(false);
+    expect(session.pendingPreambleText("")).toBe("");
     // The cleared value is resent if the agent switches back to it.
     expect(session.consumePreamble("BE TERSE")).toBe("BE TERSE");
     expect(session.consumePreamble("BE TERSE")).toBe("");

@@ -386,11 +386,23 @@ export class LiveSession {
    * The text to prepend to the next turn for `preamble`, without moving state:
    * the preamble itself when it changed, the clearance notice when a delivered
    * preamble is replaced by an empty one, or "" when nothing is owed. Pure, so
-   * an admission check can price it exactly.
+   * an admission check can price it exactly. An empty value counts while a
+   * clearance notice is still owed in a turn — until the notice travels. That
+   * is narrower than `deliveredPreambleNonEmpty` (what the native session is
+   * known to hold, persisted across restarts), which stays true after the
+   * notice travels under a natively-held prompt. Clearing one that never
+   * arrived is a no-op.
    */
   pendingPreambleText(preamble: string): string {
-    if (!this.preambleWouldPrepend(preamble)) return "";
-    return preamble.length > 0 ? preamble : PREAMBLE_CLEARED_NOTICE;
+    if (preamble.length === 0) {
+      const clearanceOwed =
+        this.restoredUndeliveredPreamble ||
+        (this.preamble.length > 0 && (this.preambleSent || this.nativePreambleHash !== ""));
+      return clearanceOwed ? PREAMBLE_CLEARED_NOTICE : "";
+    }
+    return this.preamble === preamble && (this.preambleSent || this.nativePreambleHash !== "")
+      ? ""
+      : preamble;
   }
 
   /**
@@ -440,26 +452,6 @@ export class LiveSession {
       this.nativePreambleHash !== "" ||
       (this.preambleSent && this.preamble.length > 0)
     );
-  }
-
-  /**
-   * Whether consuming `preamble` would prepend text to the next new turn.
-   * Pure, so an admission check can price the preamble without moving state.
-   * An empty value counts while a clearance notice is still owed in a turn:
-   * a delivered preamble (sent, restored-undelivered, or held natively)
-   * replaced by empty, until the notice travels. This is narrower than
-   * `deliveredPreambleNonEmpty` (what the native session is known to hold,
-   * persisted across restarts), which stays true after the notice travels
-   * under a natively-held prompt. Clearing one that never arrived is a no-op.
-   */
-  preambleWouldPrepend(preamble: string): boolean {
-    if (preamble.length === 0) {
-      return (
-        this.restoredUndeliveredPreamble ||
-        (this.preamble.length > 0 && (this.preambleSent || this.nativePreambleHash !== ""))
-      );
-    }
-    return !(this.preamble === preamble && (this.preambleSent || this.nativePreambleHash !== ""));
   }
 
   constructor(

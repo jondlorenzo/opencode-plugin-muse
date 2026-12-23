@@ -284,9 +284,9 @@ reseeds from `fullConversationText()`; there is no native-fork branch.
 
 Counted with grep/awk over `src/` (no behaviour change in the measurement itself):
 
-- `LiveSession` exposes 46 members (constructor included); 7 are preamble-related
+- `LiveSession` exposes 46 members (constructor included); 6 are preamble-related
   (`preambleSwitchPending`, `historyState`, `pendingPreambleText`, `consumePreamble`,
-  `preambleWouldPrepend`, `deliveredPreambleNonEmpty`, `restoreUndeliveredPreamble`).
+  `deliveredPreambleNonEmpty`, `restoreUndeliveredPreamble`).
   The registry exposes 21. `preamble` appears 87 times across 8 src files
   (58 in `session-registry.ts`, 17 in `language-model.ts`). File sizes:
   `session-registry.ts` 1,565 lines, `language-model.ts` 977, `history.ts` 114.
