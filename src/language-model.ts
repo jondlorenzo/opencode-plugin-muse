@@ -449,18 +449,14 @@ export class MuseLanguageModel implements LanguageModelV3 {
     const pendingCompaction = live.nativeCheckpoint ? false : live.compactionPending;
     const pendingPressure = live.nativeCheckpoint ? false : pressure;
     const deliveringUser = pendingUserTurns(fresh) !== undefined;
-    // An agent switch under a natively-held developer prompt: the held hash
-    // no longer matches the current preamble (or a resumed clearance is owed
-    // to an empty one). A preamble travelling in the turn does not displace
-    // the held prompt (measured 2026-12-22: the canary held in both reps), so
-    // the native session is rebuilt and reseeded under the new prompt. Steps
-    // that deliver no user turn (tool results, the step cap) defer this: the
-    // hash mismatch survives them, so the next user turn still rebuilds.
-    const preambleSwitch =
-      !live.nativeCheckpoint &&
-      ((live.holdsNativePreamble &&
-        live.nativePreambleHashValue !== (preamble.length > 0 ? sha256(preamble) : "")) ||
-        (live.preambleClearanceOwed && preamble.length === 0));
+    // An agent switch under a natively-held developer prompt (see
+    // LiveSession.preambleSwitchPending): a preamble travelling in the turn
+    // does not displace the held prompt (measured 2026-12-22: the canary held
+    // in both reps), so the native session is rebuilt and reseeded under the
+    // new prompt. Steps that deliver no user turn (tool results, the step
+    // cap) defer this: the mismatch survives them, so the next user turn
+    // still rebuilds.
+    const preambleSwitch = !live.nativeCheckpoint && live.preambleSwitchPending(preamble);
     if (
       !live.hasActiveTurn &&
       deliveringUser &&
@@ -722,12 +718,11 @@ export class MuseLanguageModel implements LanguageModelV3 {
     live.promptLength = options.prompt.length;
     live.markSeen();
     await this.registry.rememberTranscript(sessionID, fingerprints);
-    // Record what the native session is now known to hold, so a restart can
-    // tell an unchanged preamble (skip) from an agent switched to none while
-    // closed (the clearance is still owed). A restored hash reports itself
-    // until the clearance travels or the owed rebuild lands, so this cannot
-    // erase what is still owed.
-    await this.registry.rememberPreamble(sessionID, live.deliveredPreambleHash);
+    // Record whether a non-empty preamble was delivered, so a restart can
+    // tell an agent switched to none while closed (clearance still owed). A
+    // restored-undelivered flag reports itself until the clearance travels or
+    // the owed rebuild lands, so this cannot erase what is still owed.
+    await this.registry.rememberDeliveredPreamble(sessionID, live.deliveredPreambleNonEmpty);
     // A steered step never reached the admission block, so it still needs a
     // plan for the row. It is not gated: the turn was already running.
     const budgetForRow =

@@ -4,7 +4,6 @@ import { MuseHarnessAdapter } from "../src/adapter.js";
 import { HEADERS, MuseLanguageModel } from "../src/language-model.js";
 import { pendingUserTurns, trailingUserRunStart } from "../src/prompt.js";
 import { MuseHarnessSession, type SessionHost } from "../src/session.js";
-import { sha256 } from "../src/fingerprint.js";
 import { MuseSessionRegistry, PREAMBLE_CLEARED_NOTICE, storeKey } from "../src/session-registry.js";
 
 interface RecordedCommand {
@@ -348,13 +347,13 @@ describe("agent switch deltas", () => {
     await step.stream.cancel();
   });
 
-  test("a switch to an empty preamble across a restart rebuilds from the persisted hash", async () => {
+  test("a switch to an empty preamble across a restart rebuilds from the persisted delivered flag", async () => {
     const commands: RecordedCommand[] = [];
     const sessions: MuseHarnessSession[] = [];
     const opens: RecordedOpen[] = [];
     const values = new Map<string, string>([
       [storeKey("oc"), "native-9"],
-      [storeKey("oc", ":preamble"), sha256("PLAN PROMPT")],
+      [storeKey("oc", ":preamble"), "1"],
     ]);
     const store = {
       get: async (key: string) => values.get(key),
@@ -382,7 +381,7 @@ describe("agent switch deltas", () => {
     expect(text).not.toContain("PLAN PROMPT");
     expect(text).toContain(REVOCATION);
     expect(text).toContain("okay GO");
-    // The rebuilt session holds no preamble, so the persisted hash clears.
+    // The rebuilt session holds no preamble, so the persisted flag clears.
     await waitFor(() => values.get(storeKey("oc", ":preamble")) === "");
 
     await step.stream.cancel();
@@ -393,7 +392,7 @@ describe("agent switch deltas", () => {
     const sessions: MuseHarnessSession[] = [];
     const values = new Map<string, string>([
       [storeKey("oc"), "native-9"],
-      [storeKey("oc", ":preamble"), sha256("BUILD PROMPT")],
+      [storeKey("oc", ":preamble"), "1"],
     ]);
     const store = {
       get: async (key: string) => values.get(key),

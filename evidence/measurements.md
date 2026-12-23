@@ -124,6 +124,19 @@ Decision recorded from these measurements:
   hash was lost keeps the held prompt until the next in-process switch
   rebuilds.
 
+Simplification (2026-12-23): the rebuild/reseed mechanism above is retained —
+native close is `session/leave` with `stop: true` only, and a leave-and-resume
+variant would widen the frozen harness contract and risk the
+resume-while-loaded conflicts measured for fork — but the persisted preamble
+hash is gone. A boolean delivered flag (`:preamble` = "1") carries the one
+restart fact that matters: a delivered preamble is owed a clearance when the
+current agent has none. Switch detection lives behind
+`LiveSession.preambleSwitchPending`; the language model no longer hashes
+preambles or reads held-preamble state. The one sacrificed optimization: on
+the flattened lane an unchanged preamble is resent once after a restart
+instead of being suppressed by hash equality (accepted ceiling, recorded at
+`deliveredPreambleNonEmpty`).
+
 ## Fork versus reseed token measurement
 
 Run on 2026-11-18 against Muse CLI 1.4.23 with `muse-spark-1.3`, the provider's

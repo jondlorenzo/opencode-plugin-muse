@@ -7,7 +7,6 @@ import {
   promptProbeKey,
 } from "../src/prompt-policy.js";
 import { MuseHarnessSession, type SessionHost } from "../src/session.js";
-import { sha256 } from "../src/fingerprint.js";
 import { LiveSession, PREAMBLE_CLEARED_NOTICE } from "../src/session-registry.js";
 
 function fakeHost(): SessionHost {
@@ -116,21 +115,23 @@ describe("prompt policy", () => {
       false,
       false,
     );
-    session.restoreUndeliveredPreamble("deadbeef");
+    session.restoreUndeliveredPreamble();
     // The persisted record still reports what is owed until the notice travels.
-    expect(session.deliveredPreambleHash).toBe("deadbeef");
+    expect(session.deliveredPreambleNonEmpty).toBe(true);
     expect(session.pendingPreambleText("")).toBe(PREAMBLE_CLEARED_NOTICE);
     expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
-    expect(session.deliveredPreambleHash).toBe("");
+    expect(session.deliveredPreambleNonEmpty).toBe(false);
     expect(session.consumePreamble("")).toBe("");
     void session.close();
   });
 
-  test("a restored delivered preamble is not resent while unchanged", () => {
+  test("a delivered preamble is recorded until it is cleared", () => {
     const session = live(false);
-    session.restoreDeliveredPreamble();
-    expect(session.prependPreamble("BE TERSE")).toBe(false);
-    expect(session.deliveredPreambleHash).toBe(sha256("BE TERSE"));
+    expect(session.deliveredPreambleNonEmpty).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).toBe("BE TERSE");
+    expect(session.deliveredPreambleNonEmpty).toBe(true);
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.deliveredPreambleNonEmpty).toBe(false);
     void session.close();
   });
 });

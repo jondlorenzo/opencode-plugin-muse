@@ -276,12 +276,11 @@ export class LiveSession {
   private readonly nativePreambleHash: string;
   /**
    * A resumed native session still holds a preamble from before the restart,
-   * but the current agent provided none. The hash is all that survives the
-   * restart (the text is never persisted); it keeps the clearance owed — and
-   * the persisted record intact — until the notice actually travels.
+   * but the current agent provided none. Only the fact that a preamble was
+   * delivered survives the restart, never its text or hash; it keeps the
+   * clearance owed until the notice actually travels.
    */
   private restoredUndeliveredPreamble = false;
-  private restoredPreambleHash = "";
   private fresh = true;
   private model: string | null;
   private nativeHasHistoryValue: boolean;
@@ -341,23 +340,20 @@ export class LiveSession {
     this.seedHashValue = null;
   }
 
-  /** Whether the native session was given a developer prompt at open/resume. */
-  get holdsNativePreamble(): boolean {
-    return this.nativeDeveloperPrompt;
-  }
-
-  /** Hash of the developer prompt the native session provably holds, or "". */
-  get nativePreambleHashValue(): string {
-    return this.nativePreambleHash;
-  }
-
   /**
-   * A resumed session whose stored preamble is owed a clearance (the current
-   * agent provided none): the language model rebuilds on this at the next
-   * user turn instead of trusting a notice in a turn to displace it.
+   * Whether the native session must be rebuilt before this preamble can take
+   * effect: it natively holds a different prompt (a turn cannot displace it,
+   * measured 2026-12-22), or it resumed still holding one while the current
+   * agent provided none. The language model asks only this; the held hash
+   * stays private.
    */
-  get preambleClearanceOwed(): boolean {
-    return this.restoredUndeliveredPreamble;
+  preambleSwitchPending(preamble: string): boolean {
+    const current = preamble.trim();
+    return (
+      (this.nativeDeveloperPrompt &&
+        this.nativePreambleHash !== (current.length > 0 ? sha256(current) : "")) ||
+      (this.restoredUndeliveredPreamble && current.length === 0)
+    );
   }
 
   /**
@@ -400,41 +396,35 @@ export class LiveSession {
     this.preambleSent = true;
     // Whatever travels now settles what a restart left owed.
     this.restoredUndeliveredPreamble = false;
-    this.restoredPreambleHash = "";
     return text;
   }
 
   /**
-   * The resumed native session holds a preamble this process never received
-   * (only its hash survived), and the current agent provided none. A rebuild
-   * is owed at the next idle user turn (see `preambleClearanceOwed`).
+   * The resumed native session holds a preamble this process never received,
+   * and the current agent provided none. A rebuild is owed at the next idle
+   * user turn (see `preambleSwitchPending`).
    */
-  restoreUndeliveredPreamble(hash: string): void {
-    this.restoredPreambleHash = hash;
+  restoreUndeliveredPreamble(): void {
     this.restoredUndeliveredPreamble = true;
   }
 
   /**
-   * The resumed native session provably holds the current preamble (its hash
-   * matches what was delivered before the restart): do not send it again.
+   * Whether a non-empty preamble has been delivered to the native session
+   * (held natively, sent in a turn, or restored-undelivered): whether a
+   * future empty preamble owes a clearance. This boolean is all that is
+   * persisted across a restart.
+   *
+   * ponytail: boolean instead of the preamble hash. The hash also suppressed
+   * a redundant resend on the flattened lane after a restart; without it that
+   * lane resends once per restart. Add the hash back only if that token cost
+   * measurably matters.
    */
-  restoreDeliveredPreamble(): void {
-    this.preambleSent = true;
-  }
-
-  /**
-   * Hash of the preamble the native session is known to hold, or "" when it
-   * holds none that this process delivered. A restored-but-undelivered hash
-   * reports itself until the clearance travels, so persisting it cannot erase
-   * the record of what is still owed.
-   */
-  get deliveredPreambleHash(): string {
-    if (this.restoredUndeliveredPreamble) return this.restoredPreambleHash;
-    // A natively-held prompt is what the session holds even after a changed
-    // preamble was consumed in a turn (a cap step, say): the native prompt
-    // did not move, so the record must not claim it did.
-    if (this.nativeDeveloperPrompt) return this.nativePreambleHash;
-    return this.preamble.length > 0 && this.preambleSent ? sha256(this.preamble) : "";
+  get deliveredPreambleNonEmpty(): boolean {
+    return (
+      this.restoredUndeliveredPreamble ||
+      this.nativeDeveloperPrompt ||
+      (this.preambleSent && this.preamble.length > 0)
+    );
   }
 
   /**
@@ -1247,13 +1237,13 @@ export class MuseSessionRegistry {
    * next start, while failing the request would lose the turn.
    */
   /**
-   * Persist the hash of the preamble the native session is known to hold
-   * ("" when it holds none delivered here). Best-effort like the transcript
-   * map: losing it costs one redundant preamble (or, for an agent switched
-   * to empty while closed, the owed rebuild) after the next restart.
+   * Persist whether a non-empty preamble was delivered to this session.
+   * Best-effort like the transcript map: losing it costs one redundant
+   * preamble after the next restart (or, for an agent switched to empty
+   * while closed, an owed rebuild missed until the next in-process switch).
    */
-  async rememberPreamble(sessionID: string, hash: string): Promise<void> {
-    await this.store?.set(storeKey(sessionID, ":preamble"), hash).catch(() => undefined);
+  async rememberDeliveredPreamble(sessionID: string, delivered: boolean): Promise<void> {
+    await this.store?.set(storeKey(sessionID, ":preamble"), delivered ? "1" : "").catch(() => undefined);
   }
 
   async rememberTranscript(sessionID: string, fingerprints: readonly string[]): Promise<void> {
@@ -1425,8 +1415,8 @@ export class MuseSessionRegistry {
     // on the native lane a resumed session holds the current preamble exactly
     // as a fresh one does — no resend in the next turn. The exception is a
     // resume to an empty preamble: blank prompts are never forwarded (see
-    // `session.ts`), so the stored prompt survives the restart; the hash
-    // restore below marks the clearance owed and the language model rebuilds
+    // `session.ts`), so the stored prompt survives the restart; the restored flag
+    // below marks the clearance owed and the language model rebuilds
     // on it at the next user turn.
     live = new LiveSession(
       openCodeSessionId,
@@ -1445,20 +1435,22 @@ export class MuseSessionRegistry {
     this.compactionBySession.set(openCodeSessionId, compactions);
     live.setTranscriptFingerprints(transcript);
     live.setCompactionFingerprints(compactions);
-    // Restore what the resumed session holds from the hash persisted at its
-    // actual delivery. A fresh native session instead overwrites any stale
-    // hash with what this creation delivered (possibly nothing).
+    // Restore the one bit that matters across a restart: a preamble was
+    // delivered, but the current agent provided none, so the clearance is
+    // still owed. A fresh native session instead overwrites the flag with
+    // what this creation delivered (possibly nothing). An unchanged
+    // preamble needs no restore: on the pass lane the resume installs it,
+    // on the flattened lane it is resent once (see deliveredPreambleNonEmpty).
     if (muse.resumeOutcome === "resumed") {
-      const storedPreamble = await this.store?.get(storeKey(openCodeSessionId, ":preamble"));
+      const stored = await this.store?.get(storeKey(openCodeSessionId, ":preamble"));
       const current = developerPrompt?.trim() ?? "";
-      const currentHash = current.length > 0 ? sha256(current) : "";
-      if (storedPreamble !== undefined && storedPreamble !== "" && storedPreamble === currentHash) {
-        live.restoreDeliveredPreamble();
-      } else if (storedPreamble !== undefined && storedPreamble !== "" && currentHash === "") {
-        live.restoreUndeliveredPreamble(storedPreamble);
+      // Any non-empty stored value counts: current writes store "1", older
+      // builds stored the preamble hash.
+      if (stored && current.length === 0) {
+        live.restoreUndeliveredPreamble();
       }
     } else if (this.store) {
-      await this.rememberPreamble(openCodeSessionId, live.deliveredPreambleHash);
+      await this.rememberDeliveredPreamble(openCodeSessionId, live.deliveredPreambleNonEmpty);
     }
     this.sessions.set(openCodeSessionId, live);
     if (this.store) {
