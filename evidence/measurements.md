@@ -279,3 +279,53 @@ it.
 
 Consequence: the production fork path and its tests were reverted. A rewritten history
 reseeds from `fullConversationText()`; there is no native-fork branch.
+
+## Structural measurement: preamble, compaction, subagents (2026-12-23)
+
+Counted with grep/awk over `src/` (no behaviour change in the measurement itself):
+
+- `LiveSession` exposes 46 members (constructor included); 7 are preamble-related
+  (`preambleSwitchPending`, `historyState`, `pendingPreambleText`, `consumePreamble`,
+  `preambleWouldPrepend`, `deliveredPreambleNonEmpty`, `restoreUndeliveredPreamble`).
+  The registry exposes 21. `preamble` appears 87 times across 8 src files
+  (58 in `session-registry.ts`, 17 in `language-model.ts`). File sizes:
+  `session-registry.ts` 1,565 lines, `language-model.ts` 977, `history.ts` 114.
+- The deep parts were already deep: `decideHistory` (2-field output, first-match
+  table) and `decidePromptPolicy`. The leakage was around them: the language model
+  assembled the session-state half of `HistoryInput` from `live.*` reads (with
+  checkpoint suppression repeated inline) and read `deliveredPreambleNonEmpty` to
+  persist it. Both moved behind the session interface (`LiveSession.historyState`,
+  snapshotted before any rebuild replaces the session; `registry.recordStep`).
+  Residual load, stated plainly: preamble semantics are still reachable from three
+  modules and the registry class is still large. Extraction trigger: a second
+  consumer of preamble state.
+
+Compaction has three distinct sources, all funnelled into the one decision table:
+
+1. OpenCode compaction with a native checkpoint: the hook's digest is trusted only
+   when it appears in the prompt, the request follows the hook or successfully
+   resumed, there was no resume fallback, and the transcript verdict is not
+   `diverged`. Trusted means the native session *is* the history: no rebuild, the
+   seed baseline moves past the digest, pressure/Muse-compaction reseeds suppressed.
+2. OpenCode rewrite (compaction without a trusted checkpoint, rewind): rebuilt and
+   reseeded whole; the seed reason names `opencode_compaction`, `rewrite`, or
+   `tool_rewrite`.
+3. Muse-side compaction (host reported its native history rewritten) and context
+   pressure: rebuilt at the next user turn, never mid-tool-loop; reason
+   `muse_compaction` outranks `pressure`.
+
+Confidence: `history.test.ts` table-tests the decision order (12 tests);
+`compaction.test.ts` covers host compaction events and telemetry (5 tests);
+checkpoint and agent-switch paths run through `lifecycle.test.ts` and
+`agent-switch.test.ts` (15 tests). The fork-versus-reseed economics above are
+live-measured; the checkpoint trust conditions are unit-verified, not live-probed
+in this pass.
+
+Subagents: there is no subagent request kind. An OpenCode subagent arrives as a
+primary step on its own session id with its own agent preamble, so it gets its own
+`LiveSession` and the same compaction/preamble machinery per session; Muse-side
+subagents and workflows stay off by design (`docs/compatibility.md`). Session
+isolation was already pinned at registry level (per-session tool lists,
+`lifecycle.test.ts`); `agent-switch.test.ts` now also pins it at language-model
+level: an interleaved subagent session under a different preamble neither rebuilds
+the parent nor leaks its preamble into the parent's next turn.

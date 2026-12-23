@@ -37,14 +37,18 @@ function user(text: string) {
   return { role: "user", content: [{ type: "text", text }] };
 }
 
-function request(prompt: unknown[], agent: string): LanguageModelV3CallOptions {
+function request(
+  prompt: unknown[],
+  agent: string,
+  sessionID = "oc",
+): LanguageModelV3CallOptions {
   return {
     prompt,
     tools: [{ type: "function", name: "lookup", inputSchema: { type: "object" } }],
     providerOptions: { muse: { museAgent: agent } },
     headers: {
       [HEADERS.kind]: "primary",
-      [HEADERS.session]: "oc",
+      [HEADERS.session]: sessionID,
       [HEADERS.directory]: "/tmp",
     },
   } as unknown as LanguageModelV3CallOptions;
@@ -439,6 +443,46 @@ describe("agent switch deltas", () => {
     expect(opens).toHaveLength(1);
     expect(turnText(commands, 1)).toContain("again");
     expect(turnText(commands, 1)).not.toContain("plan this");
+
+    await second.stream.cancel();
+    await first.stream.cancel();
+  });
+
+  test("an interleaved subagent session does not disturb the parent's held preamble", async () => {
+    const commands: RecordedCommand[] = [];
+    const sessions: MuseHarnessSession[] = [];
+    const opens: RecordedOpen[] = [];
+    const registry = new MuseSessionRegistry(build(commands, sessions, false, opens));
+    registry.setPromptDelivery("pass");
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, registry, "muse");
+
+    // Parent session under PLAN.
+    const first = await model.doStream(request([system, user("plan this")], "PLAN PROMPT"));
+    await waitFor(() => registry.peek("oc")?.hasActiveTurn === true);
+    completeTurn(sessions[0]!);
+    await waitFor(() => registry.peek("oc")?.hasActiveTurn === false);
+
+    // An OpenCode subagent is its own session with its own agent preamble:
+    // it opens separately and must not read as a switch on the parent.
+    const sub = await model.doStream(
+      request([system, user("sub task")], "SUB PROMPT", "oc-sub"),
+    );
+    await waitFor(() => registry.peek("oc-sub")?.hasActiveTurn === true);
+    completeTurn(sessions[1]!);
+    await waitFor(() => registry.peek("oc-sub")?.hasActiveTurn === false);
+    await sub.stream.cancel();
+
+    // Parent again under the same PLAN preamble: no rebuild, no resend.
+    const second = await model.doStream(
+      request([system, user("plan this"), ack, user("again")], "PLAN PROMPT"),
+    );
+    await waitFor(() => commands.filter((entry) => entry.method === "turn/start").length === 3);
+
+    expect(opens).toHaveLength(2);
+    expect(opens[0]?.developerPrompt).toBe("PLAN PROMPT");
+    expect(opens[1]?.developerPrompt).toBe("SUB PROMPT");
+    expect(turnText(commands, 2)).toContain("again");
+    expect(turnText(commands, 2)).not.toContain("SUB PROMPT");
 
     await second.stream.cancel();
     await first.stream.cancel();
