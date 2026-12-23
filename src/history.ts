@@ -17,7 +17,8 @@ type SeedReason =
   | "rewrite"
   | "tool_rewrite"
   | "muse_compaction"
-  | "pressure";
+  | "pressure"
+  | "agent_switch";
 
 export interface HistoryDecision {
   readonly mode: "delta" | "full";
@@ -45,6 +46,8 @@ export interface HistoryInput {
   readonly compactionPending: boolean;
   /** Context pressure is at or above the reseed threshold. */
   readonly pressure: boolean;
+  /** The agent preamble changed under a natively-held developer prompt. */
+  readonly agentSwitch?: boolean;
   /** The prompt carries conversation beyond the newest user message. */
   readonly promptHasHistory: boolean;
 }
@@ -70,6 +73,7 @@ export function decideHistory(input: HistoryInput): HistoryDecision {
     }
     // A rebuild caused by a native rewrite keeps the more specific cause ahead
     // of the resume-fallback label, which is only an artifact of the rebuild.
+    if (input.agentSwitch) return { mode: "full", reason: "agent_switch" };
     if (input.compactionPending) return { mode: "full", reason: "muse_compaction" };
     if (input.pressure) return { mode: "full", reason: "pressure" };
     if (input.resumeFallback) return { mode: "full", reason: "restart" };

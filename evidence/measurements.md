@@ -53,9 +53,13 @@ paths, so it is stable across machines but sensitive to added or removed files.
 Run on Muse CLI 1.4.23 with a private `settings.json`, a loopback bridge, and a
 logged-in CLI.
 
-- `config.developerPrompt` was accepted on `session/start` and `session/resume`.
-  A turn asking for the developer instruction answered with the injected word
-  `pineapple`, so the lane is active, not merely tolerated.
+- `config.developerPrompt` was accepted on `session/start` and `session/resume`
+  (accepted = not rejected). A turn asking for the developer instruction
+  answered with the injected word `pineapple`, so the lane is active on
+  `session/start`, not merely tolerated. Acceptance on resume did not by
+  itself establish that a resume *replaces* the stored prompt, or that a
+  blank prompt clears it; both were measured separately on 2026-12-22 in the
+  next section.
 - `session/fork` with `cutPoint.lastTurnId` pointing at the first of two completed
   turns returned a child with `forkedFrom.cutCursor` through turn 1. The fresh child's
   first turn failed with `invalid run configuration: unknown tool
@@ -66,6 +70,72 @@ logged-in CLI.
 - A `session/resume` immediately after fork, before the leave completed, was rejected
   with `session MCP configuration conflicts with the loaded session runtime`; the
   implementation waits by retrying the resume.
+
+## Agent-switch developerPrompt probes (2026-12-22)
+
+Run against the logged-in Muse CLI with a loopback bridge, harness in
+`scratch/agent-switch-probes.ts`, `scratch/agent-switch-probe-resume.ts`, and
+`scratch/agent-switch-probes-de.ts` (not committed). Each arm starts from a
+native canary (`quokka`) verified in-turn before the manipulation, then asks
+which instruction word currently applies:
+
+- **(a) Resume replaces:** start with canary A as `developerPrompt`, leave
+  (`stop: false`), resume with canary B. The resumed turn answered `narwhal`
+  (B) in 3 of 3 reps, and B was the only canary word found in the turn's
+  notifications. A resume carrying a developer prompt replaces the stored
+  one. (One harness-level rep failed before answering on bridge
+  configuration — an unknown-tool refusal from a second bridge URL — and is
+  not counted either way.)
+- **(b) User-turn override:** with canary A held natively, a user turn
+  carrying "the instruction word is B" still answered `quokka` in 2 of 2
+  reps. A changed preamble travelling in a user turn does not displace the
+  held developer prompt.
+- **(c) Clearance notice:** with canary A held natively, a user turn carrying
+  the clearance notice ("the previous agent instructions no longer apply…")
+  still answered `quokka` in 2 of 2 reps. The notice alone does not clear
+  the held prompt.
+- **(d) Flattened lane:** with no native developer prompt, the latest
+  preamble travelling in a user turn won (`quokka`, then `narwhal`) in the
+  one rep run.
+- **(e) Blank resume:** inconclusive. The blob-search over turn notifications
+  cannot distinguish the answer from the echoed prompt, so both canary words
+  were found. Production never forwards a blank developer prompt on resume
+  (`src/session.ts` strips it), so the question is moot there.
+
+Decision recorded from these measurements:
+
+- Native (`pass`) lane: an agent switch is a rebuild, not a prepend. When
+  the held prompt's hash no longer matches the current preamble — or a
+  resumed session owes a clearance to an empty preamble, tracked by the
+  persisted `:preamble` hash — the next idle user turn closes the native
+  session, opens a fresh one under the current prompt (or none), and
+  reseeds the whole history (ledger reason `agent_switch`). Steps that
+  deliver no idle user turn (tool results, the step cap, a steer into a
+  running turn) defer the rebuild; the hash mismatch survives them, so it
+  is not lost, and a step-cap step still receives the clearance text in its
+  instruction turn in the interim.
+- Flattened lane: the preamble (and the clearance notice when it empties)
+  travels in the next user turn, per (d).
+- Resume to a non-empty preamble needs no resend: per (a) the resume config
+  already installs it. The resend that guarded the unverified case is
+  retired on the native lane and retained on the flattened lane.
+- Store loss degrades to the pre-hash behavior: an unchanged or switched
+  preamble may be resent once after a restart, and a resume-to-empty whose
+  hash was lost keeps the held prompt until the next in-process switch
+  rebuilds.
+
+Simplification (2026-12-23): the rebuild/reseed mechanism above is retained —
+native close is `session/leave` with `stop: true` only, and a leave-and-resume
+variant would widen the frozen harness contract and risk the
+resume-while-loaded conflicts measured for fork — but the persisted preamble
+hash is gone. A boolean delivered flag (`:preamble` = "1") carries the one
+restart fact that matters: a delivered preamble is owed a clearance when the
+current agent has none. Switch detection lives behind
+`LiveSession.preambleSwitchPending`; the language model no longer hashes
+preambles or reads held-preamble state. The one sacrificed optimization: on
+the flattened lane an unchanged preamble is resent once after a restart
+instead of being suppressed by hash equality (accepted ceiling, recorded at
+`deliveredPreambleNonEmpty`).
 
 ## Fork versus reseed token measurement
 
@@ -209,3 +279,53 @@ it.
 
 Consequence: the production fork path and its tests were reverted. A rewritten history
 reseeds from `fullConversationText()`; there is no native-fork branch.
+
+## Structural measurement: preamble, compaction, subagents (2026-12-23)
+
+Counted with grep/awk over `src/` (no behaviour change in the measurement itself):
+
+- `LiveSession` exposes 46 members (constructor included); 6 are preamble-related
+  (`preambleSwitchPending`, `historyState`, `pendingPreambleText`, `consumePreamble`,
+  `deliveredPreambleNonEmpty`, `restoreUndeliveredPreamble`).
+  The registry exposes 21. `preamble` appears 87 times across 8 src files
+  (58 in `session-registry.ts`, 17 in `language-model.ts`). File sizes:
+  `session-registry.ts` 1,565 lines, `language-model.ts` 977, `history.ts` 114.
+- The deep parts were already deep: `decideHistory` (2-field output, first-match
+  table) and `decidePromptPolicy`. The leakage was around them: the language model
+  assembled the session-state half of `HistoryInput` from `live.*` reads (with
+  checkpoint suppression repeated inline) and read `deliveredPreambleNonEmpty` to
+  persist it. Both moved behind the session interface (`LiveSession.historyState`,
+  snapshotted before any rebuild replaces the session; `registry.recordStep`).
+  Residual load, stated plainly: preamble semantics are still reachable from three
+  modules and the registry class is still large. Extraction trigger: a second
+  consumer of preamble state.
+
+Compaction has three distinct sources, all funnelled into the one decision table:
+
+1. OpenCode compaction with a native checkpoint: the hook's digest is trusted only
+   when it appears in the prompt, the request follows the hook or successfully
+   resumed, there was no resume fallback, and the transcript verdict is not
+   `diverged`. Trusted means the native session *is* the history: no rebuild, the
+   seed baseline moves past the digest, pressure/Muse-compaction reseeds suppressed.
+2. OpenCode rewrite (compaction without a trusted checkpoint, rewind): rebuilt and
+   reseeded whole; the seed reason names `opencode_compaction`, `rewrite`, or
+   `tool_rewrite`.
+3. Muse-side compaction (host reported its native history rewritten) and context
+   pressure: rebuilt at the next user turn, never mid-tool-loop; reason
+   `muse_compaction` outranks `pressure`.
+
+Confidence: `history.test.ts` table-tests the decision order (12 tests);
+`compaction.test.ts` covers host compaction events and telemetry (5 tests);
+checkpoint and agent-switch paths run through `lifecycle.test.ts` and
+`agent-switch.test.ts` (15 tests). The fork-versus-reseed economics above are
+live-measured; the checkpoint trust conditions are unit-verified, not live-probed
+in this pass.
+
+Subagents: there is no subagent request kind. An OpenCode subagent arrives as a
+primary step on its own session id with its own agent preamble, so it gets its own
+`LiveSession` and the same compaction/preamble machinery per session; Muse-side
+subagents and workflows stay off by design (`docs/compatibility.md`). Session
+isolation was already pinned at registry level (per-session tool lists,
+`lifecycle.test.ts`); `agent-switch.test.ts` now also pins it at language-model
+level: an interleaved subagent session under a different preamble neither rebuilds
+the parent nor leaks its preamble into the parent's next turn.

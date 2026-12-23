@@ -31,9 +31,10 @@ import type { LiveSession, MuseSessionRegistry, ToolDefinition } from "./session
 import { toAIUsage } from "./session-registry.js";
 import {
   allImages,
-  latestUserTurn,
+  pendingUserTurns,
   toolResultsByCallId,
   trailingInstruction,
+  trailingUserRunStart,
   type ToolResult,
 } from "./prompt.js";
 import {
@@ -253,7 +254,13 @@ export class MuseLanguageModel implements LanguageModelV3 {
     const agent = typeof providerOptions?.[AGENT_OPTION] === "string" ? providerOptions[AGENT_OPTION] : "";
     const instructions =
       typeof providerOptions?.[INSTRUCTIONS_OPTION] === "string" ? providerOptions[INSTRUCTIONS_OPTION] : "";
-    const preamble = [agent, instructions].filter((text) => text.length > 0).join("\n\n");
+    // Trimmed here, once, so every later comparison (delivery state, the
+    // persisted hash) sees the same text the session stores: padding cannot
+    // masquerade as a changed preamble, and whitespace-only is truly empty.
+    const preamble = [agent, instructions]
+      .map((text) => text.trim())
+      .filter((text) => text.length > 0)
+      .join("\n\n");
 
     // Titles and other utility requests carry no tools; they must not clear
     // the list a primary step is using on the same session.
@@ -366,7 +373,6 @@ export class MuseLanguageModel implements LanguageModelV3 {
     // rewritten its native history without opencode knowing. A full seed into
     // the same session would only add tokens, so the session is rebuilt at the
     // next user turn below.
-    const pressure = live.pressureReseed;
     let wasFresh = live.isFresh;
     // The slice baseline is local until the turn is admitted. Committing
     // `promptLength`/`markSeen` first would make a refused first step look
@@ -379,9 +385,17 @@ export class MuseLanguageModel implements LanguageModelV3 {
       const last = options.prompt[options.prompt.length - 1];
       // The newest message is what this step delivers: a user turn, or the
       // instruction OpenCode appends at the step cap. Seeding past either one
-      // would leave the step with nothing to send.
-      const deliverable = last?.role === "user" || trailingInstruction(options.prompt) !== undefined;
-      baseline = Math.max(0, options.prompt.length - (deliverable ? 1 : 0));
+      // would leave the step with nothing to send. A user tail may carry more
+      // than the real turn: an agent switch lands its synthetic reminder
+      // immediately before it, and a resumed native session has seen neither,
+      // so the whole trailing user run is undelivered.
+      if (last?.role === "user") {
+        baseline = trailingUserRunStart(options.prompt);
+      } else if (trailingInstruction(options.prompt) !== undefined) {
+        baseline = Math.max(0, options.prompt.length - 1);
+      } else {
+        baseline = options.prompt.length;
+      }
     }
     // The digest is the first message of the native window, so it must not be
     // sliced back in as a user turn. This also survives a restart, where the
@@ -428,17 +442,18 @@ export class MuseLanguageModel implements LanguageModelV3 {
       });
       return { identity: seedIdentityFor(probe.text), chars: probe.text.length };
     };
-    // A native checkpoint already holds the history. Rebuilding it here would
-    // close the session Muse is holding the history in, so pressure and a
-    // Muse-side compaction are not reasons to reseed.
-    const pendingCompaction = live.nativeCheckpoint ? false : live.compactionPending;
-    const pendingPressure = live.nativeCheckpoint ? false : pressure;
-    const deliveringUser = latestUserTurn(fresh) !== undefined;
+    // Snapshot the session-state half of the history decision before the
+    // rebuild below replaces `live` (see LiveSession.historyState for the
+    // checkpoint suppression and the agent-switch signal: a preamble
+    // travelling in the turn does not displace a held prompt, measured
+    // 2026-12-22, and steps that deliver no user turn defer the switch).
+    const historyState = live.historyState(preamble);
+    const deliveringUser = pendingUserTurns(fresh) !== undefined;
     if (
       !live.hasActiveTurn &&
       deliveringUser &&
       !live.nativeCheckpoint &&
-      (pendingCompaction || pendingPressure)
+      (historyState.compactionPending || historyState.pressure || historyState.agentSwitch)
     ) {
       await rebuild();
       reseed = true;
@@ -479,7 +494,12 @@ export class MuseLanguageModel implements LanguageModelV3 {
     let admitMs: number | undefined;
     let imageCount = 0;
     let imageBytes = 0;
-    const turn = latestUserTurn(fresh) ?? trailingInstruction(fresh);
+    // Every undelivered user message in the slice, not only the last: an
+    // agent switch lands its Plan-mode reminder (or revocation) as a
+    // synthetic user message right before the real turn, and a delta that
+    // sends only the last message drops it — the native session then stays
+    // in the old mode no matter what the prompt says.
+    const turn = pendingUserTurns(fresh) ?? trailingInstruction(fresh);
     if (turn) {
       imageCount = turn.images.length;
       imageBytes = turn.images.reduce((sum, image) => sum + base64ByteLength(image.data), 0);
@@ -553,15 +573,11 @@ export class MuseLanguageModel implements LanguageModelV3 {
         // whole conversation, tool calls and results included.
         const decision = decideHistory({
           fresh: wasFresh,
-          nativeHasHistory: live.nativeHasHistory,
+          ...historyState,
           reseed,
-          resumed: live.resumed,
-          resumeFallback: live.resumeFallback,
           nativeMissing,
           reconciliation: verdict,
           toolOnly,
-          compactionPending: pendingCompaction,
-          pressure: pendingPressure,
           promptHasHistory: promptHasHistory(options.prompt),
         });
         seedFull = decision.mode === "full";
@@ -590,7 +606,8 @@ export class MuseLanguageModel implements LanguageModelV3 {
         // seen. The estimate is unmeasured (see `planBudget`); an unknown
         // window falls back to the legacy character caps instead of gating.
         const bodyChars = seedFull ? rendered.text.length : turn.text.length;
-        const prependChars = live.preambleWouldPrepend(preamble) ? preamble.length + 2 : 0;
+        const pendingPreamble = live.pendingPreambleText(preamble);
+        const prependChars = pendingPreamble.length > 0 ? pendingPreamble.length + 2 : 0;
         budget = planBudget({
           limits: this.modelLimits(),
           snapshot: live.muse.contextUsage,
@@ -628,9 +645,8 @@ export class MuseLanguageModel implements LanguageModelV3 {
         // The preamble is hashed in `seedSettings`, so the identity covers it
         // once. Hashing the prepended string as well would make one field
         // describe a different string than `renderedChars` (L4).
-        const text = live.prependPreamble(preamble) && preamble.length > 0
-          ? `${preamble}\n\n${body}`
-          : body;
+        const prepend = live.consumePreamble(preamble);
+        const text = prepend.length > 0 ? `${prepend}\n\n${body}` : body;
         const turnId = `muse_turn_${Date.now()}_${Math.random().toString(36).slice(2)}`;
         const startAt = Date.now();
         try {
@@ -688,7 +704,9 @@ export class MuseLanguageModel implements LanguageModelV3 {
     }
     live.promptLength = options.prompt.length;
     live.markSeen();
-    await this.registry.rememberTranscript(sessionID, fingerprints);
+    // Persist what this step delivered (transcript fingerprints and whether
+    // a non-empty preamble reached the native session) for a restart.
+    await this.registry.recordStep(sessionID, live, fingerprints);
     // A steered step never reached the admission block, so it still needs a
     // plan for the row. It is not gated: the turn was already running.
     const budgetForRow =

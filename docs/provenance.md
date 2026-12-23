@@ -105,6 +105,19 @@ comment-only ponytail markers, which tsc preserves in emit) are not this tree.
 Published `1.2.0` from tag `v1.2.0` (commit `e6ab1a8`) with that hash. The
 documentation-only `1.2.1` release keeps the same hash.
 
+Prepared 1.3.0 (1.2.1 plus the agent-switch rebuild on the pass lane, the
+tool-less one-off placeholder fix, and the lean refactors: boolean delivered
+flag, `historyState` snapshot, `recordStep`, duplicate held-flag and
+test-only wrapper removals):
+
+```text
+91ca1f0b5639f6dd2c4f131287b334bc9e33039e2f76faa76b0704a1af5e7a80
+```
+
+212 files, built from the committed lockfile with node 24.22.1, npm 11.19.1, and
+tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
+hash. Published `1.3.0` from tag `v1.3.0` with that hash.
+
 Historical tree (base + patches 1-5) at `bcfabcb`, earlier record:
 
 ```text
@@ -216,7 +229,10 @@ ignored, and `preset: "empty"` leaves the user's own Muse MCP servers live. The
 experiment rows are in `scratch/toolset-results.md`, which is not committed.
 
 Patch 5's live probes used the same CLI. `config.developerPrompt` was accepted on
-`session/start` and `session/resume`, and the model followed it. A native
+`session/start` and `session/resume`, and the model followed it on start.
+Whether a resume replaces the stored prompt — and the agent-switch semantics
+that follow from it — was measured separately on 2026-12-22; see
+`evidence/measurements.md`. A native
 `session/fork` at a completed turn could be made to work by leaving the fresh child
 (`stop: true`) and resuming it with the source's `config`, but the token measurement in
 `evidence/measurements.md` showed 2.4x the fresh input and 1.9x the total input of a

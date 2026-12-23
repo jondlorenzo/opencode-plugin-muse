@@ -2,9 +2,11 @@ import type { LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/pr
 import type { HarnessEvent, HarnessFailure, HarnessToolBridge, HarnessToolResult } from "./contract/index.js";
 import type { LanguageAdapter, LanguageSession } from "./language.js";
 import type { Action, Level, RenderMemory } from "./render-plan.js";
+import type { HistoryInput } from "./history.js";
 import type { HistoryCompactedEvent } from "./session.js";
 import type { TruncationKind } from "./transcript.js";
 import { StreamConverter } from "./convert.js";
+import { sha256 } from "./fingerprint.js";
 import { openJournal, type Journal, type JournalCall } from "./journal.js";
 import { appendLedgerRow, appendUsage, type HistoryRow } from "./usage-ledger.js";
 import {
@@ -218,6 +220,19 @@ export function toAIUsage(usage: Usage): LanguageModelV3Usage {
 }
 
 /**
+ * Sent in the first turn after a delivered agent preamble is replaced by an
+ * empty one on the flattened lane, and in a step-cap instruction turn while
+ * a native-lane switch awaits its rebuild at the next user turn. The host
+ * cannot mutate the native `developerPrompt`, and measured probes
+ * (2026-12-22) show this notice in a user turn does not by itself displace
+ * a held native prompt — on the native lane the rebuild is what clears it.
+ * On the flattened lane there is no held prompt, and the latest preamble
+ * travelling in a turn wins, so the notice is the clearance there.
+ */
+export const PREAMBLE_CLEARED_NOTICE =
+  "The previous agent instructions no longer apply: the current agent provided no replacement preamble. Follow the current system instructions and the user's request.";
+
+/**
  * One OpenCode chat session mapped to one Muse session.
  *
  * Muse owns the turn loop: each `doStream` call is one step of OpenCode's
@@ -251,7 +266,23 @@ export class LiveSession {
   private terminalError: Error | null = null;
   private preamble = "";
   private preambleSent = false;
-  private readonly nativeDeveloperPrompt: boolean;
+  /**
+   * Hash of the developer prompt this native session was created (or, on the
+   * pass lane, resumed) with — what it provably still holds. Immutable for the
+   * life of the live session: consuming a changed preamble in a turn does not
+   * change the native prompt, so a mismatch against the current preamble is
+   * exactly the agent-switch signal the language model rebuilds on. "" when
+   * the native session holds none (flattened lane, or a blank prompt, which
+   * is never forwarded) — non-empty is the only "holds natively" signal.
+   */
+  private readonly nativePreambleHash: string;
+  /**
+   * A resumed native session still holds a preamble from before the restart,
+   * but the current agent provided none. Only the fact that a preamble was
+   * delivered survives the restart, never its text or hash; it keeps the
+   * clearance owed until the notice actually travels.
+   */
+  private restoredUndeliveredPreamble = false;
   private fresh = true;
   private model: string | null;
   private nativeHasHistoryValue: boolean;
@@ -312,27 +343,115 @@ export class LiveSession {
   }
 
   /**
-   * Prepend the agent role/instructions once, and again when they change.
-   *
-   * A session created with `developerPrompt` already carries the first value
-   * natively, so the first turn must not repeat it. A later, different value
-   * still travels in the next user turn; Muse has no per-session mutation for
-   * that field.
+   * Whether the native session must be rebuilt before this preamble can take
+   * effect: it natively holds a different prompt (a turn cannot displace it,
+   * measured 2026-12-22), or it resumed still holding one while the current
+   * agent provided none. The language model asks only this; the held hash
+   * stays private.
    */
-  prependPreamble(preamble: string): boolean {
-    if (!this.preambleWouldPrepend(preamble)) return false;
-    this.preamble = preamble;
-    this.preambleSent = true;
-    return true;
+  preambleSwitchPending(preamble: string): boolean {
+    const current = preamble.trim();
+    return (
+      (this.nativePreambleHash !== "" &&
+        this.nativePreambleHash !== (current.length > 0 ? sha256(current) : "")) ||
+      (this.restoredUndeliveredPreamble && current.length === 0)
+    );
   }
 
   /**
-   * Whether `prependPreamble` would add this value to the next new turn.
-   * Pure, so an admission check can price the preamble without moving state.
+   * The session-state half of `HistoryInput`, snapshotted before a rebuild
+   * this step may trigger replaces this session: the rebuilt session's own
+   * flags would erase the cause (Muse compaction, pressure, agent switch)
+   * the seed must be named after. A native checkpoint suppresses all three
+   * here, once: rebuilding it would close the session holding the history.
    */
-  preambleWouldPrepend(preamble: string): boolean {
-    if (preamble.length === 0) return false;
-    return !(this.preamble === preamble && (this.preambleSent || this.nativeDeveloperPrompt));
+  historyState(
+    preamble: string,
+  ): Pick<
+    HistoryInput,
+    "nativeHasHistory" | "resumed" | "resumeFallback" | "compactionPending" | "pressure" | "agentSwitch"
+  > {
+    const checkpoint = this.nativeCheckpointValue;
+    return {
+      nativeHasHistory: this.nativeHasHistoryValue,
+      resumed: this.resumed,
+      resumeFallback: this.resumeFallback,
+      compactionPending: checkpoint ? false : this.compactionPendingValue,
+      pressure: checkpoint ? false : this.pressureReseed,
+      agentSwitch: !checkpoint && this.preambleSwitchPending(preamble),
+    };
+  }
+
+  /**
+   * The text to prepend to the next turn for `preamble`, without moving state:
+   * the preamble itself when it changed, the clearance notice when a delivered
+   * preamble is replaced by an empty one, or "" when nothing is owed. Pure, so
+   * an admission check can price it exactly. An empty value counts while a
+   * clearance notice is still owed in a turn — until the notice travels. That
+   * is narrower than `deliveredPreambleNonEmpty` (what the native session is
+   * known to hold, persisted across restarts), which stays true after the
+   * notice travels under a natively-held prompt. Clearing one that never
+   * arrived is a no-op.
+   */
+  pendingPreambleText(preamble: string): string {
+    if (preamble.length === 0) {
+      const clearanceOwed =
+        this.restoredUndeliveredPreamble ||
+        (this.preamble.length > 0 && (this.preambleSent || this.nativePreambleHash !== ""));
+      return clearanceOwed ? PREAMBLE_CLEARED_NOTICE : "";
+    }
+    return this.preamble === preamble && (this.preambleSent || this.nativePreambleHash !== "")
+      ? ""
+      : preamble;
+  }
+
+  /**
+   * Mark `preamble` as delivered and return its prepend text (see
+   * `pendingPreambleText`). An empty preamble that clears a delivered one
+   * records the clearance, so neither the notice nor the old preamble is
+   * ever sent twice. The native hash does not move: a natively-held prompt
+   * is displaced by a rebuild or a resume, never by a turn. Lane note
+   * (measured 2026-12-22, see `evidence/measurements.md`): on the flattened
+   * lane the latest value wins here; on the native lane a changed value does
+   * not displace the held prompt — the language model rebuilds on the change
+   * (`preambleSwitchPending`), so consuming one here is a deferred step.
+   */
+  consumePreamble(preamble: string): string {
+    const text = this.pendingPreambleText(preamble);
+    if (text.length === 0) return "";
+    this.preamble = preamble;
+    this.preambleSent = true;
+    // Whatever travels now settles what a restart left owed.
+    this.restoredUndeliveredPreamble = false;
+    return text;
+  }
+
+  /**
+   * The resumed native session holds a preamble this process never received,
+   * and the current agent provided none. A rebuild is owed at the next idle
+   * user turn (see `preambleSwitchPending`).
+   */
+  restoreUndeliveredPreamble(): void {
+    this.restoredUndeliveredPreamble = true;
+  }
+
+  /**
+   * Whether a non-empty preamble has been delivered to the native session
+   * (held natively, sent in a turn, or restored-undelivered): whether a
+   * future empty preamble owes a clearance. This boolean is all that is
+   * persisted across a restart.
+   *
+   * ponytail: boolean instead of the preamble hash. The hash also suppressed
+   * a redundant resend on the flattened lane after a restart; without it that
+   * lane resends once per restart. Add the hash back only if that token cost
+   * measurably matters.
+   */
+  get deliveredPreambleNonEmpty(): boolean {
+    return (
+      this.restoredUndeliveredPreamble ||
+      this.nativePreambleHash !== "" ||
+      (this.preambleSent && this.preamble.length > 0)
+    );
   }
 
   constructor(
@@ -362,7 +481,8 @@ export class LiveSession {
     this.muse = muse;
     this.model = muse.info.model;
     this.preamble = developerPrompt.trim();
-    this.nativeDeveloperPrompt = nativeDeveloperPrompt && this.preamble.length > 0;
+    this.nativePreambleHash =
+      nativeDeveloperPrompt && this.preamble.length > 0 ? sha256(this.preamble) : "";
     void this.pump();
   }
 
@@ -1126,6 +1246,33 @@ export class MuseSessionRegistry {
    * The store is best-effort: losing the map only costs a full reseed on the
    * next start, while failing the request would lose the turn.
    */
+  /**
+   * Persist whether a non-empty preamble was delivered to this session.
+   * Best-effort like the transcript map: losing it costs one redundant
+   * preamble after the next restart (or, for an agent switched to empty
+   * while closed, an owed rebuild missed until the next in-process switch).
+   */
+  async rememberDeliveredPreamble(sessionID: string, delivered: boolean): Promise<void> {
+    await this.store?.set(storeKey(sessionID, ":preamble"), delivered ? "1" : "").catch(() => undefined);
+  }
+
+  /**
+   * Persist what one admitted step delivered: the transcript fingerprints
+   * and whether a non-empty preamble reached the native session, so a
+   * restart can tell an agent switched to none while closed (clearance
+   * still owed). A restored-undelivered flag reports itself until the
+   * clearance travels or the owed rebuild lands, so this cannot erase what
+   * is still owed.
+   */
+  async recordStep(
+    sessionID: string,
+    live: LiveSession,
+    fingerprints: readonly string[],
+  ): Promise<void> {
+    await this.rememberTranscript(sessionID, fingerprints);
+    await this.rememberDeliveredPreamble(sessionID, live.deliveredPreambleNonEmpty);
+  }
+
   async rememberTranscript(sessionID: string, fingerprints: readonly string[]): Promise<void> {
     const copy = [...fingerprints];
     this.transcriptBySession.set(sessionID, copy);
@@ -1204,7 +1351,8 @@ export class MuseSessionRegistry {
     tools?: ReadonlyArray<ToolDefinition>,
     /**
      * Agent role and instructions for a session this call creates. An existing
-     * session keeps its native prompt; a changed value travels in the next turn.
+     * session keeps its native prompt; the language model rebuilds it when the
+     * current preamble no longer matches (see `evidence/measurements.md`).
      */
     developerPrompt?: string,
   ): Promise<LiveSession> {
@@ -1289,6 +1437,14 @@ export class MuseSessionRegistry {
       containment: this.containmentModeValue,
       toolBridge: bridge,
     });
+    // A resume carrying a developer prompt replaces the stored one (measured
+    // 2026-12-22, three reps: start canary A, resume canary B, answer B), so
+    // on the native lane a resumed session holds the current preamble exactly
+    // as a fresh one does — no resend in the next turn. The exception is a
+    // resume to an empty preamble: blank prompts are never forwarded (see
+    // `session.ts`), so the stored prompt survives the restart; the restored flag
+    // below marks the clearance owed and the language model rebuilds
+    // on it at the next user turn.
     live = new LiveSession(
       openCodeSessionId,
       muse,
@@ -1306,6 +1462,23 @@ export class MuseSessionRegistry {
     this.compactionBySession.set(openCodeSessionId, compactions);
     live.setTranscriptFingerprints(transcript);
     live.setCompactionFingerprints(compactions);
+    // Restore the one bit that matters across a restart: a preamble was
+    // delivered, but the current agent provided none, so the clearance is
+    // still owed. A fresh native session instead overwrites the flag with
+    // what this creation delivered (possibly nothing). An unchanged
+    // preamble needs no restore: on the pass lane the resume installs it,
+    // on the flattened lane it is resent once (see deliveredPreambleNonEmpty).
+    if (muse.resumeOutcome === "resumed") {
+      const stored = await this.store?.get(storeKey(openCodeSessionId, ":preamble"));
+      const current = developerPrompt?.trim() ?? "";
+      // Any non-empty stored value counts: current writes store "1", older
+      // builds stored the preamble hash.
+      if (stored && current.length === 0) {
+        live.restoreUndeliveredPreamble();
+      }
+    } else if (this.store) {
+      await this.rememberDeliveredPreamble(openCodeSessionId, live.deliveredPreambleNonEmpty);
+    }
     this.sessions.set(openCodeSessionId, live);
     if (this.store) {
       await this.store.set(storeKey(openCodeSessionId), live.muse.nativeSessionId).catch(() => undefined);
@@ -1350,13 +1523,27 @@ export class MuseSessionRegistry {
     model?: string,
     developerPrompt?: string,
   ): Promise<{ text: string; usage: Usage }> {
+    // Muse's wildcard toolset cannot resolve an empty bridge (measured live:
+    // "invalid run configuration: unknown tool `mcp__opencode__*`"), which
+    // broke every tool-less one-off, probe included. Register one inert tool
+    // instead; the call handler below refuses every call, so it stays unusable.
+    const effectiveTools =
+      tools.length > 0
+        ? tools
+        : [
+            {
+              name: "noop",
+              description: "Placeholder so the bridge toolset is non-empty. Not usable.",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ];
     const session = await this.adapter.openSession({
       sessionId: `oneoff_${Date.now()}_${Math.random().toString(36).slice(2)}`,
       cwd,
       ...(model === undefined ? {} : { model }),
       ...(developerPrompt === undefined ? {} : { developerPrompt }),
       toolBridge: {
-        listTools: () => tools,
+        listTools: () => effectiveTools,
         callTool: async (call) => ({
           content: [{ type: "text", text: `Tool ${call.name} is not available for this request.` }],
           isError: true,

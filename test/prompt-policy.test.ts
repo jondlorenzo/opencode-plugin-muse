@@ -7,7 +7,7 @@ import {
   promptProbeKey,
 } from "../src/prompt-policy.js";
 import { MuseHarnessSession, type SessionHost } from "../src/session.js";
-import { LiveSession } from "../src/session-registry.js";
+import { LiveSession, PREAMBLE_CLEARED_NOTICE } from "../src/session-registry.js";
 
 function fakeHost(): SessionHost {
   return {
@@ -60,22 +60,78 @@ describe("prompt policy", () => {
 
   test("a host that ignores developerPrompt gets the preamble exactly once", () => {
     const session = live(false);
-    expect(session.prependPreamble("BE TERSE")).toBe(true);
-    expect(session.prependPreamble("BE TERSE")).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).not.toBe("");
+    expect(session.consumePreamble("BE TERSE")).toBe("");
     void session.close();
   });
 
   test("a verified host does not receive a duplicate preamble", () => {
     const session = live(true);
-    expect(session.prependPreamble("BE TERSE")).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).toBe("");
     void session.close();
   });
 
   test("changed instructions are sent once more even after a verified prompt", () => {
     const session = live(true);
-    expect(session.prependPreamble("BE TERSE")).toBe(false);
-    expect(session.prependPreamble("BE VERY TERSE")).toBe(true);
-    expect(session.prependPreamble("BE VERY TERSE")).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).toBe("");
+    expect(session.consumePreamble("BE VERY TERSE")).not.toBe("");
+    expect(session.consumePreamble("BE VERY TERSE")).toBe("");
+    void session.close();
+  });
+
+  test("clearing a delivered preamble sends the clearance notice exactly once", () => {
+    const session = live(true);
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.consumePreamble("")).toBe("");
+    expect(session.pendingPreambleText("")).toBe("");
+    // The cleared value is resent if the agent switches back to it.
+    expect(session.consumePreamble("BE TERSE")).toBe("BE TERSE");
+    expect(session.consumePreamble("BE TERSE")).toBe("");
+    void session.close();
+  });
+
+  test("clearing a preamble that was never delivered is a no-op", () => {
+    const session = live(false);
+    expect(session.consumePreamble("")).toBe("");
+    // Once the preamble has actually travelled in a turn, clearing it counts.
+    expect(session.consumePreamble("BE TERSE")).toBe("BE TERSE");
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    void session.close();
+  });
+
+  test("the clearance notice travels exactly once", () => {
+    const session = live(true);
+    expect(session.consumePreamble("")).not.toBe("");
+    expect(session.consumePreamble("")).toBe("");
+    void session.close();
+  });
+
+  test("a preamble restored across a restart is still owed its clearance", () => {
+    const session = new LiveSession(
+      "oc",
+      MuseHarnessSession.fromNativeSession(fakeHost(), { sessionId: "oc", cwd: "/tmp" }, "native"),
+      { current: [] },
+      "",
+      false,
+      false,
+    );
+    session.restoreUndeliveredPreamble();
+    // The persisted record still reports what is owed until the notice travels.
+    expect(session.deliveredPreambleNonEmpty).toBe(true);
+    expect(session.pendingPreambleText("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.deliveredPreambleNonEmpty).toBe(false);
+    expect(session.consumePreamble("")).toBe("");
+    void session.close();
+  });
+
+  test("a delivered preamble is recorded until it is cleared", () => {
+    const session = live(false);
+    expect(session.deliveredPreambleNonEmpty).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).toBe("BE TERSE");
+    expect(session.deliveredPreambleNonEmpty).toBe(true);
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.deliveredPreambleNonEmpty).toBe(false);
     void session.close();
   });
 });

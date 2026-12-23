@@ -30,27 +30,71 @@ export interface UserTurn {
   readonly images: ReadonlyArray<ImageAttachment>;
 }
 
+/** One user message as a turn: its text, attachment notices, and images. */
+function userTurnOf(message: Extract<LanguageModelV3Prompt[number], { role: "user" }>): UserTurn {
+  const images: ImageAttachment[] = [];
+  const notices: string[] = [];
+  for (const part of message.content) {
+    if (part.type !== "file") continue;
+    const image = filePartToImage(part);
+    if (image) {
+      images.push(image);
+      continue;
+    }
+    const notice = unsupportedFileNotice(part);
+    if (notice !== undefined) notices.push(notice);
+  }
+  const text = [textOfContent(message.content), ...notices].filter((part) => part.length > 0).join("\n\n");
+  return { text, images };
+}
+
 /** The last user message in the prompt, with its text and image attachments. */
 export function latestUserTurn(prompt: LanguageModelV3Prompt): UserTurn | undefined {
   for (let index = prompt.length - 1; index >= 0; index -= 1) {
     const message = prompt[index];
     if (!message || message.role !== "user") continue;
-    const images: ImageAttachment[] = [];
-    const notices: string[] = [];
-    for (const part of message.content) {
-      if (part.type !== "file") continue;
-      const image = filePartToImage(part);
-      if (image) {
-        images.push(image);
-        continue;
-      }
-      const notice = unsupportedFileNotice(part);
-      if (notice !== undefined) notices.push(notice);
-    }
-    const text = [textOfContent(message.content), ...notices].filter((part) => part.length > 0).join("\n\n");
-    return { text, images };
+    return userTurnOf(message);
   }
   return undefined;
+}
+
+/**
+ * Every user message in the slice, joined in prompt order.
+ *
+ * OpenCode delivers agent-switch reminders — entering Plan mode, and the
+ * "NO LONGER in Plan mode" revocation when leaving it — as synthetic user
+ * messages immediately before the real turn. A delta that carries only the
+ * last user message drops them, so a resumed native session never learns the
+ * mode changed. The slice passed here is by construction undelivered (its
+ * baseline only advances after a step is admitted), so all of it goes.
+ */
+export function pendingUserTurns(prompt: LanguageModelV3Prompt): UserTurn | undefined {
+  const texts: string[] = [];
+  const images: ImageAttachment[] = [];
+  let seen = false;
+  for (const message of prompt) {
+    if (message.role !== "user") continue;
+    seen = true;
+    const turn = userTurnOf(message);
+    if (turn.text.length > 0) texts.push(turn.text);
+    images.push(...turn.images);
+  }
+  return seen ? { text: texts.join("\n\n"), images } : undefined;
+}
+
+/**
+ * Start index of the trailing run of user messages.
+ *
+ * A fresh (resumed) session has seen nothing past its stored history, so the
+ * undelivered tail is every consecutive user message at the end — an
+ * agent-switch synthetic sits immediately before the real turn, and slicing
+ * only the last message would drop it before `pendingUserTurns` ever sees it.
+ * Returns `prompt.length` when the prompt does not end in a user message.
+ */
+export function trailingUserRunStart(prompt: LanguageModelV3Prompt): number {
+  let start = prompt.length;
+  while (start > 0 && prompt[start - 1]?.role === "user") start -= 1;
+  return start;
 }
 
 /**

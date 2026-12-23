@@ -3,12 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 1.2.0 candidate: patches 1-5, the /connect and 1.2.0 fixes, the doctor
-# capability removal, the queued-turn ack, the local title framing, the
-# transcript-renderer rewrite, and the SDK 1.4.28 / plugin 2.4.6 pins. The
-# published 0.1.9 and 1.0.0/1.0.1/1.1.0 recorded hashes stay in
-# docs/provenance.md.
-EXPECTED=cd20795318b8d13bbbc2ef88ec1225b9bd293fddd24b06d6d39617ce26f802a0
+# 1.3.0 candidate: 1.2.1 plus the agent-switch rebuild on the pass lane, the
+# tool-less one-off placeholder fix, and the lean refactors (boolean delivered
+# flag, historyState snapshot, recordStep). The published 0.1.9 and
+# 1.0.0/1.0.1/1.1.0/1.2.0/1.2.1 recorded hashes stay in docs/provenance.md.
+EXPECTED=91ca1f0b5639f6dd2c4f131287b334bc9e33039e2f76faa76b0704a1af5e7a80
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 
