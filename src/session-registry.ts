@@ -1504,13 +1504,27 @@ export class MuseSessionRegistry {
     model?: string,
     developerPrompt?: string,
   ): Promise<{ text: string; usage: Usage }> {
+    // Muse's wildcard toolset cannot resolve an empty bridge (measured live:
+    // "invalid run configuration: unknown tool `mcp__opencode__*`"), which
+    // broke every tool-less one-off, probe included. Register one inert tool
+    // instead; the call handler below refuses every call, so it stays unusable.
+    const effectiveTools =
+      tools.length > 0
+        ? tools
+        : [
+            {
+              name: "noop",
+              description: "Placeholder so the bridge toolset is non-empty. Not usable.",
+              inputSchema: { type: "object", properties: {} },
+            },
+          ];
     const session = await this.adapter.openSession({
       sessionId: `oneoff_${Date.now()}_${Math.random().toString(36).slice(2)}`,
       cwd,
       ...(model === undefined ? {} : { model }),
       ...(developerPrompt === undefined ? {} : { developerPrompt }),
       toolBridge: {
-        listTools: () => tools,
+        listTools: () => effectiveTools,
         callTool: async (call) => ({
           content: [{ type: "text", text: `Tool ${call.name} is not available for this request.` }],
           isError: true,

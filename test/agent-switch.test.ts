@@ -507,3 +507,35 @@ describe("trailing user tail", () => {
     expect(trailingUserRunStart(prompt)).toBe(2);
   });
 });
+
+describe("developer-prompt probe", () => {
+  test("a tool-less one-off still registers one inert bridge tool", async () => {
+    // Muse refuses a session whose wildcard toolset resolves to zero tools
+    // ("unknown tool `mcp__opencode__*`"), so the probe turn (and every other
+    // tool-less one-off) must offer the inert placeholder instead of none.
+    let offered: string[] | undefined;
+    const adapter = {
+      listModels: async () => [],
+      openSession: async (input: {
+        toolBridge?: { listTools: () => Array<{ name: string }> };
+      }) => {
+        offered = input.toolBridge?.listTools().map((tool) => tool.name);
+        return {
+          subscribe: async function* () {
+            yield {
+              type: "message.completed",
+              message: { role: "assistant", content: [{ type: "text", text: "canary-123" }] },
+            };
+            yield { type: "turn.terminal", turn: { status: "completed", tokenUsage: {} } };
+          },
+          startTurn: async () => {},
+          close: async () => {},
+        };
+      },
+    } as unknown as MuseHarnessAdapter;
+    const registry = new MuseSessionRegistry(adapter);
+
+    await expect(registry.probeDeveloperPrompt("canary-123")).resolves.toBe(true);
+    expect(offered).toEqual(["noop"]);
+  });
+});
