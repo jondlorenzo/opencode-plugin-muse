@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.0
+
+### Fixed
+
+- Agent switches now take effect on the verified developer-prompt lane. Switching
+  from Plan to Build mid-session rebuilds the native session under the new agent
+  prompt and reseeds it, instead of leaving the held Plan prompt in force; the
+  Plan-mode revocation OpenCode sends just before the switch turn is no longer
+  dropped.
+- Tool-less turns (the developer-prompt probe and utility prompts) no longer fail
+  with `unknown tool mcp__opencode__*`: the wildcard toolset cannot resolve an
+  empty bridge, so one inert placeholder tool is registered and every call to it
+  is refused.
+
+Internal refactors otherwise: the persisted preamble hash is now a single
+delivered flag, and history-state assembly and step persistence moved behind the
+session/registry interfaces. No export, provider id, or `MUSE_*` variable changes.
+
 ## 1.2.1
 
 Documentation-only patch. No source, `dist/`, dependency, or export changes; the

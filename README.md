@@ -12,7 +12,7 @@ CLI.
 
 ```bash
 muse login
-opencode plugin add @jonathand34/opencode-plugin-muse@1.2.1
+opencode plugin add @jonathand34/opencode-plugin-muse@1.3.0
 ```
 
 Restart opencode and pick a Muse model:
@@ -24,7 +24,7 @@ opencode run -m muse/muse-ember-1.0 "hello"
 Or pin it in `opencode.jsonc`:
 
 ```jsonc
-{ "plugins": ["@jonathand34/opencode-plugin-muse@1.2.1"] }
+{ "plugins": ["@jonathand34/opencode-plugin-muse@1.3.0"] }
 ```
 
 Needs opencode 2.4.6 and Muse Code CLI 1.4.28 (the tested pair), already
@@ -72,7 +72,7 @@ default, so leaving it out changes nothing.
 {
   "plugins": [
     {
-      "package": "@jonathand34/opencode-plugin-muse@1.2.1",
+      "package": "@jonathand34/opencode-plugin-muse@1.3.0",
       "options": { "sessionLog": true }
     }
   ]
