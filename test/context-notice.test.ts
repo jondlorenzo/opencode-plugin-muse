@@ -57,8 +57,12 @@ describe("L4c: context notice", () => {
       writeContextNotice(notice());
       const path = contextNoticePath();
       expect(path).toBe(join(directory, "opencode-muse", "context-notice.json"));
-      const info = await stat(path);
-      expect(info.mode & 0o077).toBe(0);
+      // POSIX mode bits are not modelled by Windows ACLs (ledger row U23);
+      // the beside-the-ledger path above is the part Windows can check.
+      if (process.platform !== "win32") {
+        const info = await stat(path);
+        expect(info.mode & 0o077).toBe(0);
+      }
     });
   });
 
@@ -100,11 +104,15 @@ describe("L4c: context notice", () => {
   });
 
   test("a read-only state directory is not an error", async () => {
-    await withStateDirectory(async () => {
+    await withStateDirectory(async (directory) => {
       const previous = process.env.XDG_STATE_HOME;
       // A path whose parent cannot be created: the write is best-effort, so the
       // turn it describes must not fail because the notice could not be stored.
-      process.env.XDG_STATE_HOME = "/dev/null/nope";
+      // Under a regular file, not `/dev/null/...`: that is a creatable
+      // relative path on Windows, where the write would succeed.
+      const blocker = join(directory, "blocker");
+      await writeFile(blocker, "not a directory");
+      process.env.XDG_STATE_HOME = join(blocker, "nope");
       try {
         expect(() => writeContextNotice(notice())).not.toThrow();
         expect(readContextNotice()).toBeNull();

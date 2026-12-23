@@ -32,9 +32,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # E17 needs one macOS label, and `macos-latest` is now macOS 26 (arm64):
-        # the cancelled round-22 cell was an arm64 acquisition failure, so the
-        # retry names `macos-15` explicitly.
+        # `macos-latest` is macOS 26 (arm64). Its occasional acquisition
+        # failures are runner capacity, not configuration (round-22, E17):
+        # re-run the failed job rather than changing the label.
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
