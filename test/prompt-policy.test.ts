@@ -60,22 +60,22 @@ describe("prompt policy", () => {
 
   test("a host that ignores developerPrompt gets the preamble exactly once", () => {
     const session = live(false);
-    expect(session.prependPreamble("BE TERSE")).toBe(true);
-    expect(session.prependPreamble("BE TERSE")).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).not.toBe("");
+    expect(session.consumePreamble("BE TERSE")).toBe("");
     void session.close();
   });
 
   test("a verified host does not receive a duplicate preamble", () => {
     const session = live(true);
-    expect(session.prependPreamble("BE TERSE")).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).toBe("");
     void session.close();
   });
 
   test("changed instructions are sent once more even after a verified prompt", () => {
     const session = live(true);
-    expect(session.prependPreamble("BE TERSE")).toBe(false);
-    expect(session.prependPreamble("BE VERY TERSE")).toBe(true);
-    expect(session.prependPreamble("BE VERY TERSE")).toBe(false);
+    expect(session.consumePreamble("BE TERSE")).toBe("");
+    expect(session.consumePreamble("BE VERY TERSE")).not.toBe("");
+    expect(session.consumePreamble("BE VERY TERSE")).toBe("");
     void session.close();
   });
 
@@ -99,10 +99,10 @@ describe("prompt policy", () => {
     void session.close();
   });
 
-  test("prependPreamble reports the clearance as a prepend", () => {
+  test("the clearance notice travels exactly once", () => {
     const session = live(true);
-    expect(session.prependPreamble("")).toBe(true);
-    expect(session.prependPreamble("")).toBe(false);
+    expect(session.consumePreamble("")).not.toBe("");
+    expect(session.consumePreamble("")).toBe("");
     void session.close();
   });
 

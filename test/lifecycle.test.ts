@@ -1291,9 +1291,9 @@ describe("developer prompt", () => {
     const session = MuseHarnessSession.fromNativeSession(host, { sessionId: "oc", cwd: "/tmp" }, "native");
     const live = new LiveSession("oc", session, { current: [] }, "Be terse.");
     try {
-      expect(live.prependPreamble("Be terse.")).toBe(false);
-      expect(live.prependPreamble("Be thorough.")).toBe(true);
-      expect(live.prependPreamble("Be thorough.")).toBe(false);
+      expect(live.consumePreamble("Be terse.")).toBe("");
+      expect(live.consumePreamble("Be thorough.")).not.toBe("");
+      expect(live.consumePreamble("Be thorough.")).toBe("");
     } finally {
       await live.close();
     }

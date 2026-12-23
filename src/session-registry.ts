@@ -265,13 +265,14 @@ export class LiveSession {
   private terminalError: Error | null = null;
   private preamble = "";
   private preambleSent = false;
-  private readonly nativeDeveloperPrompt: boolean;
   /**
    * Hash of the developer prompt this native session was created (or, on the
    * pass lane, resumed) with — what it provably still holds. Immutable for the
    * life of the live session: consuming a changed preamble in a turn does not
    * change the native prompt, so a mismatch against the current preamble is
-   * exactly the agent-switch signal the language model rebuilds on.
+   * exactly the agent-switch signal the language model rebuilds on. "" when
+   * the native session holds none (flattened lane, or a blank prompt, which
+   * is never forwarded) — non-empty is the only "holds natively" signal.
    */
   private readonly nativePreambleHash: string;
   /**
@@ -350,25 +351,10 @@ export class LiveSession {
   preambleSwitchPending(preamble: string): boolean {
     const current = preamble.trim();
     return (
-      (this.nativeDeveloperPrompt &&
+      (this.nativePreambleHash !== "" &&
         this.nativePreambleHash !== (current.length > 0 ? sha256(current) : "")) ||
       (this.restoredUndeliveredPreamble && current.length === 0)
     );
-  }
-
-  /**
-   * Prepend the agent role/instructions once, and again when they change.
-   *
-   * A session created with `developerPrompt` already carries the first value
-   * natively, so the first turn must not repeat it. What a later, different
-   * value does depends on the lane (measured 2026-12-22, see
-   * `evidence/measurements.md`): on the flattened lane it travels in the next
-   * user turn and the latest value wins; on the native lane a user-turn value
-   * does not displace the held prompt, so the language model rebuilds the
-   * native session on the change instead of consuming it here.
-   */
-  prependPreamble(preamble: string): boolean {
-    return this.consumePreamble(preamble).length > 0;
   }
 
   /**
@@ -387,7 +373,11 @@ export class LiveSession {
    * `pendingPreambleText`). An empty preamble that clears a delivered one
    * records the clearance, so neither the notice nor the old preamble is
    * ever sent twice. The native hash does not move: a natively-held prompt
-   * is displaced by a rebuild or a resume, never by a turn.
+   * is displaced by a rebuild or a resume, never by a turn. Lane note
+   * (measured 2026-12-22, see `evidence/measurements.md`): on the flattened
+   * lane the latest value wins here; on the native lane a changed value does
+   * not displace the held prompt — the language model rebuilds on the change
+   * (`preambleSwitchPending`), so consuming one here is a deferred step.
    */
   consumePreamble(preamble: string): string {
     const text = this.pendingPreambleText(preamble);
@@ -422,26 +412,29 @@ export class LiveSession {
   get deliveredPreambleNonEmpty(): boolean {
     return (
       this.restoredUndeliveredPreamble ||
-      this.nativeDeveloperPrompt ||
+      this.nativePreambleHash !== "" ||
       (this.preambleSent && this.preamble.length > 0)
     );
   }
 
   /**
-   * Whether `prependPreamble` would add this value to the next new turn.
+   * Whether consuming `preamble` would prepend text to the next new turn.
    * Pure, so an admission check can price the preamble without moving state.
-   * An empty value counts only when a preamble was actually delivered (sent
-   * in a turn or held natively, here or before a restart); clearing one that
-   * never arrived is a no-op.
+   * An empty value counts while a clearance notice is still owed in a turn:
+   * a delivered preamble (sent, restored-undelivered, or held natively)
+   * replaced by empty, until the notice travels. This is narrower than
+   * `deliveredPreambleNonEmpty` (what the native session is known to hold,
+   * persisted across restarts), which stays true after the notice travels
+   * under a natively-held prompt. Clearing one that never arrived is a no-op.
    */
   preambleWouldPrepend(preamble: string): boolean {
     if (preamble.length === 0) {
       return (
         this.restoredUndeliveredPreamble ||
-        (this.preamble.length > 0 && (this.preambleSent || this.nativeDeveloperPrompt))
+        (this.preamble.length > 0 && (this.preambleSent || this.nativePreambleHash !== ""))
       );
     }
-    return !(this.preamble === preamble && (this.preambleSent || this.nativeDeveloperPrompt));
+    return !(this.preamble === preamble && (this.preambleSent || this.nativePreambleHash !== ""));
   }
 
   constructor(
@@ -471,8 +464,8 @@ export class LiveSession {
     this.muse = muse;
     this.model = muse.info.model;
     this.preamble = developerPrompt.trim();
-    this.nativeDeveloperPrompt = nativeDeveloperPrompt && this.preamble.length > 0;
-    this.nativePreambleHash = this.nativeDeveloperPrompt ? sha256(this.preamble) : "";
+    this.nativePreambleHash =
+      nativeDeveloperPrompt && this.preamble.length > 0 ? sha256(this.preamble) : "";
     void this.pump();
   }
 
