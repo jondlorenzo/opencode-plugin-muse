@@ -7,7 +7,8 @@ import {
   promptProbeKey,
 } from "../src/prompt-policy.js";
 import { MuseHarnessSession, type SessionHost } from "../src/session.js";
-import { LiveSession } from "../src/session-registry.js";
+import { sha256 } from "../src/fingerprint.js";
+import { LiveSession, PREAMBLE_CLEARED_NOTICE } from "../src/session-registry.js";
 
 function fakeHost(): SessionHost {
   return {
@@ -76,6 +77,60 @@ describe("prompt policy", () => {
     expect(session.prependPreamble("BE TERSE")).toBe(false);
     expect(session.prependPreamble("BE VERY TERSE")).toBe(true);
     expect(session.prependPreamble("BE VERY TERSE")).toBe(false);
+    void session.close();
+  });
+
+  test("clearing a delivered preamble sends the clearance notice exactly once", () => {
+    const session = live(true);
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.consumePreamble("")).toBe("");
+    expect(session.preambleWouldPrepend("")).toBe(false);
+    // The cleared value is resent if the agent switches back to it.
+    expect(session.consumePreamble("BE TERSE")).toBe("BE TERSE");
+    expect(session.consumePreamble("BE TERSE")).toBe("");
+    void session.close();
+  });
+
+  test("clearing a preamble that was never delivered is a no-op", () => {
+    const session = live(false);
+    expect(session.consumePreamble("")).toBe("");
+    // Once the preamble has actually travelled in a turn, clearing it counts.
+    expect(session.consumePreamble("BE TERSE")).toBe("BE TERSE");
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    void session.close();
+  });
+
+  test("prependPreamble reports the clearance as a prepend", () => {
+    const session = live(true);
+    expect(session.prependPreamble("")).toBe(true);
+    expect(session.prependPreamble("")).toBe(false);
+    void session.close();
+  });
+
+  test("a preamble restored across a restart is still owed its clearance", () => {
+    const session = new LiveSession(
+      "oc",
+      MuseHarnessSession.fromNativeSession(fakeHost(), { sessionId: "oc", cwd: "/tmp" }, "native"),
+      { current: [] },
+      "",
+      false,
+      false,
+    );
+    session.restoreUndeliveredPreamble("deadbeef");
+    // The persisted record still reports what is owed until the notice travels.
+    expect(session.deliveredPreambleHash).toBe("deadbeef");
+    expect(session.pendingPreambleText("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.consumePreamble("")).toBe(PREAMBLE_CLEARED_NOTICE);
+    expect(session.deliveredPreambleHash).toBe("");
+    expect(session.consumePreamble("")).toBe("");
+    void session.close();
+  });
+
+  test("a restored delivered preamble is not resent while unchanged", () => {
+    const session = live(false);
+    session.restoreDeliveredPreamble();
+    expect(session.prependPreamble("BE TERSE")).toBe(false);
+    expect(session.deliveredPreambleHash).toBe(sha256("BE TERSE"));
     void session.close();
   });
 });

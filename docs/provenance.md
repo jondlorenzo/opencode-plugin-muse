@@ -216,7 +216,10 @@ ignored, and `preset: "empty"` leaves the user's own Muse MCP servers live. The
 experiment rows are in `scratch/toolset-results.md`, which is not committed.
 
 Patch 5's live probes used the same CLI. `config.developerPrompt` was accepted on
-`session/start` and `session/resume`, and the model followed it. A native
+`session/start` and `session/resume`, and the model followed it on start.
+Whether a resume replaces the stored prompt — and the agent-switch semantics
+that follow from it — was measured separately on 2026-12-22; see
+`evidence/measurements.md`. A native
 `session/fork` at a completed turn could be made to work by leaving the fresh child
 (`stop: true`) and resuming it with the source's `config`, but the token measurement in
 `evidence/measurements.md` showed 2.4x the fresh input and 1.9x the total input of a

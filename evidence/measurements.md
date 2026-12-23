@@ -53,9 +53,13 @@ paths, so it is stable across machines but sensitive to added or removed files.
 Run on Muse CLI 1.4.23 with a private `settings.json`, a loopback bridge, and a
 logged-in CLI.
 
-- `config.developerPrompt` was accepted on `session/start` and `session/resume`.
-  A turn asking for the developer instruction answered with the injected word
-  `pineapple`, so the lane is active, not merely tolerated.
+- `config.developerPrompt` was accepted on `session/start` and `session/resume`
+  (accepted = not rejected). A turn asking for the developer instruction
+  answered with the injected word `pineapple`, so the lane is active on
+  `session/start`, not merely tolerated. Acceptance on resume did not by
+  itself establish that a resume *replaces* the stored prompt, or that a
+  blank prompt clears it; both were measured separately on 2026-12-22 in the
+  next section.
 - `session/fork` with `cutPoint.lastTurnId` pointing at the first of two completed
   turns returned a child with `forkedFrom.cutCursor` through turn 1. The fresh child's
   first turn failed with `invalid run configuration: unknown tool
@@ -66,6 +70,59 @@ logged-in CLI.
 - A `session/resume` immediately after fork, before the leave completed, was rejected
   with `session MCP configuration conflicts with the loaded session runtime`; the
   implementation waits by retrying the resume.
+
+## Agent-switch developerPrompt probes (2026-12-22)
+
+Run against the logged-in Muse CLI with a loopback bridge, harness in
+`scratch/agent-switch-probes.ts`, `scratch/agent-switch-probe-resume.ts`, and
+`scratch/agent-switch-probes-de.ts` (not committed). Each arm starts from a
+native canary (`quokka`) verified in-turn before the manipulation, then asks
+which instruction word currently applies:
+
+- **(a) Resume replaces:** start with canary A as `developerPrompt`, leave
+  (`stop: false`), resume with canary B. The resumed turn answered `narwhal`
+  (B) in 3 of 3 reps, and B was the only canary word found in the turn's
+  notifications. A resume carrying a developer prompt replaces the stored
+  one. (One harness-level rep failed before answering on bridge
+  configuration — an unknown-tool refusal from a second bridge URL — and is
+  not counted either way.)
+- **(b) User-turn override:** with canary A held natively, a user turn
+  carrying "the instruction word is B" still answered `quokka` in 2 of 2
+  reps. A changed preamble travelling in a user turn does not displace the
+  held developer prompt.
+- **(c) Clearance notice:** with canary A held natively, a user turn carrying
+  the clearance notice ("the previous agent instructions no longer apply…")
+  still answered `quokka` in 2 of 2 reps. The notice alone does not clear
+  the held prompt.
+- **(d) Flattened lane:** with no native developer prompt, the latest
+  preamble travelling in a user turn won (`quokka`, then `narwhal`) in the
+  one rep run.
+- **(e) Blank resume:** inconclusive. The blob-search over turn notifications
+  cannot distinguish the answer from the echoed prompt, so both canary words
+  were found. Production never forwards a blank developer prompt on resume
+  (`src/session.ts` strips it), so the question is moot there.
+
+Decision recorded from these measurements:
+
+- Native (`pass`) lane: an agent switch is a rebuild, not a prepend. When
+  the held prompt's hash no longer matches the current preamble — or a
+  resumed session owes a clearance to an empty preamble, tracked by the
+  persisted `:preamble` hash — the next idle user turn closes the native
+  session, opens a fresh one under the current prompt (or none), and
+  reseeds the whole history (ledger reason `agent_switch`). Steps that
+  deliver no idle user turn (tool results, the step cap, a steer into a
+  running turn) defer the rebuild; the hash mismatch survives them, so it
+  is not lost, and a step-cap step still receives the clearance text in its
+  instruction turn in the interim.
+- Flattened lane: the preamble (and the clearance notice when it empties)
+  travels in the next user turn, per (d).
+- Resume to a non-empty preamble needs no resend: per (a) the resume config
+  already installs it. The resend that guarded the unverified case is
+  retired on the native lane and retained on the flattened lane.
+- Store loss degrades to the pre-hash behavior: an unchanged or switched
+  preamble may be resent once after a restart, and a resume-to-empty whose
+  hash was lost keeps the held prompt until the next in-process switch
+  rebuilds.
 
 ## Fork versus reseed token measurement
 
