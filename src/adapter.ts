@@ -26,7 +26,7 @@ export interface MuseAdapterOptions {
 export class MuseHarnessAdapter implements LanguageAdapter {
   readonly info: HarnessAdapterInfo = {
     id: "muse",
-    label: "Muse Code",
+    label: "Muse Agent",
     version: packageVersion(),
   };
 
