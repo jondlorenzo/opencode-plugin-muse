@@ -151,6 +151,97 @@ describe("the step cap", () => {
     await running.stream.cancel();
   });
 
+  test("a new user turn abandons a parked call whose step already closed", async () => {
+    const commands: RecordedCommand[] = [];
+    const sessions: MuseHarnessSession[] = [];
+    const { registry, model } = build(commands, sessions);
+
+    const running = await model.doStream(request({ prompt: [system, first] }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    // Park a bridged call on the live step, the way the registry bridge does.
+    // The park timer then closes the step as `tool-calls` while the native
+    // turn stays alive waiting for a result.
+    const live = registry.peek("oc");
+    expect(live).toBeDefined();
+    let rejected: unknown;
+    live!.pending.set("tc1", {
+      id: "tc1",
+      name: "lookup",
+      input: { q: "x" },
+      resolve: () => {},
+      reject: (error) => {
+        rejected = error;
+      },
+    });
+    live!.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    expect(live!.pendingCount()).toBe(1);
+
+    // The next step OpenCode sends carries a fresh user message and no result
+    // for tc1: the loop that owed the result is gone. Steering into the
+    // parked turn would swallow the message into a turn that can never move,
+    // so the turn is closed, the call rejected, and the message starts fresh.
+    const second = {
+      role: "user",
+      content: [{ type: "text", text: "second" }],
+    };
+    const next = await model.doStream(
+      request({ prompt: [system, first, ack, call, second] }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(rejected).toBeInstanceOf(Error);
+    expect(live!.pendingCount()).toBe(0);
+    expect(commands.filter((entry) => entry.method === "turn/interrupt")).toHaveLength(1);
+    expect(commands.filter((entry) => entry.method === "turn/steer")).toHaveLength(0);
+    const starts = commands.filter((entry) => entry.method === "turn/start");
+    expect(JSON.stringify(starts[starts.length - 1]?.params.input)).toContain("second");
+    await next.stream.cancel();
+    await running.stream.cancel();
+  });
+
+  test("a capped step rejects a parked call it closes", async () => {
+    const commands: RecordedCommand[] = [];
+    const sessions: MuseHarnessSession[] = [];
+    const { registry, model } = build(commands, sessions);
+
+    const running = await model.doStream(request({ prompt: [system, first] }));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const live = registry.peek("oc");
+    expect(live).toBeDefined();
+    let rejected: unknown;
+    live!.pending.set("tc1", {
+      id: "tc1",
+      name: "lookup",
+      input: { q: "x" },
+      resolve: () => {},
+      reject: (error) => {
+        rejected = error;
+      },
+    });
+    live!.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+    await new Promise((resolve) => setTimeout(resolve, 90));
+
+    // The capped prompt carries no usable result for tc1, so the call is
+    // still parked when the cap closes the turn. Closing must reject it:
+    // no later step will ever deliver its result.
+    const capped = await model.doStream(
+      request({
+        prompt: [system, first, ack, call, capInstruction],
+        toolChoice: { type: "none" },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(rejected).toBeInstanceOf(Error);
+    expect(live!.pendingCount()).toBe(0);
+    expect(commands.filter((entry) => entry.method === "turn/interrupt")).toHaveLength(1);
+    await capped.stream.cancel();
+    await running.stream.cancel();
+  });
+
   test("a capped first step starts no second turn", async () => {
     const commands: RecordedCommand[] = [];
     const sessions: MuseHarnessSession[] = [];

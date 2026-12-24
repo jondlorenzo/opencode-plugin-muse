@@ -246,6 +246,15 @@ export class LiveSession {
   readonly openCodeSessionId: string;
   readonly muse: LanguageSession;
   readonly pending = new Map<string, PendingCall>();
+  /**
+   * Ids of parked calls already handed to a step: emitted while a controller
+   * was attached, or flushed from the queue by `attach`. A handed-off call
+   * whose step then closes owes its result to the *next* step; if that step
+   * arrives without it, the call can never resolve and the native turn waits
+   * forever. Calls still queued were never seen by OpenCode, so they are not
+   * tracked here.
+   */
+  private readonly handedOffCalls = new Set<string>();
 
   private readonly converter = new StreamConverter();
   private controller: ReadableStreamDefaultController<LanguageModelV3StreamPart> | null = null;
@@ -764,6 +773,7 @@ export class LiveSession {
         return;
       }
       if (part.type === "finish") finished = true;
+      if (part.type === "tool-call") this.handedOffCalls.add(part.toolCallId);
     }
     if (!finished && this.turnActive) return;
     this.controller = null;
@@ -897,6 +907,7 @@ export class LiveSession {
       }
     }
     this.turnToolCalls += 1;
+    if (this.controller) this.handedOffCalls.add(call.toolCallId);
     this.enqueue({
       type: "tool-call",
       toolCallId: call.toolCallId,
@@ -1099,6 +1110,7 @@ export class LiveSession {
     if (record !== undefined && this.journal) this.journal.done(record);
     this.journalCalls.delete(toolCallId);
     this.pending.delete(toolCallId);
+    this.handedOffCalls.delete(toolCallId);
     pending.resolve(result);
   }
 
@@ -1106,8 +1118,36 @@ export class LiveSession {
   clearPending(error: Error): void {
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
+    this.handedOffCalls.clear();
     // A rejected call has no result, so its journal row stays unresolved.
     this.journalCalls.clear();
+  }
+
+  /**
+   * Parked calls already handed to a step (see `handedOffCalls`). Checked by
+   * `doStream` after the step's results are resolved: anything left here was
+   * handed off by an earlier step whose result this step does not carry, so
+   * the native turn is parked on a result that will never arrive.
+   */
+  unresolvedHandedOff(): string[] {
+    return [...this.pending.keys()].filter((id) => this.handedOffCalls.has(id));
+  }
+
+  /**
+   * Reject only parked calls already handed to a step (see
+   * `handedOffCalls`). Calls still queued keep their place for the next
+   * step: closing a turn must not rewrite what no step has seen yet.
+   */
+  rejectHandedOff(error: Error): void {
+    for (const toolCallId of this.unresolvedHandedOff()) {
+      const pending = this.pending.get(toolCallId);
+      if (pending === undefined) continue;
+      this.pending.delete(toolCallId);
+      this.handedOffCalls.delete(toolCallId);
+      // A rejected call has no result, so its journal row stays unresolved.
+      this.journalCalls.delete(toolCallId);
+      pending.reject(error);
+    }
   }
 
   async close(): Promise<void> {
