@@ -6,12 +6,11 @@ publish, a staged upload, a tag, or a push.
 
 ## Current public state
 
-- npm `latest` is `1.3.2`, from tag `v1.3.2`: backend-first compaction
-  (Muse thresholds derived from opencode's `compaction.buffer` below its
-  trigger, leaving opencode's digest as the emergency fallback), `limit.input`
-  reported equal to `limit.context`, and pinned provider meta. It carries a
-  new `dist/` (212 files, hash `a2097c89bce276b2e2bbba25573c2f575341c586a3e94d5f6a77a5184e12da45`);
-  `1.3.1` below stays the provider-rename release.
+- npm `latest` is `1.3.3`, from tag `v1.3.3`: the step-cap fix (a tool call
+  handed to a step that already closed is detected, its turn closed instead
+  of steering into a parked turn, handed-off calls rejected on close). It
+  carries a new `dist/` (212 files, hash `c14df2da294432781db2e9cabb2286c8e4f2a6c4eb9092f4da6a03bdb56defd0`);
+  `1.3.2` below stays the backend-first compaction release.
 - `1.2.0`, published 2026-12-09 from tag `v1.2.0` (commit `e6ab1a8`), carries
   the transcript-renderer rewrite (suffix retention with loss accounting), the
   media pipeline, and the pin bump to `@muse-code/sdk` 1.4.28 /
@@ -20,7 +19,7 @@ publish, a staged upload, a tag, or a push.
   `containment-live`'s tool-call turn was quota-blocked (429, reset
   2026-12-09T03:15:47Z) after its tool-listing turn proved bridge-only tools.
 - The tags are `v0.1.12`, `v1.0.0`, `v1.0.1`, `v1.1.0`, `v1.2.0`, `v1.2.1`,
-  `v1.3.0`, `v1.3.1`, and `v1.3.2`; `v1.0.0`, `v1.0.1`, and `v1.1.0` have immutable GitHub Releases.
+  `v1.3.0`, `v1.3.1`, `v1.3.2`, and `v1.3.3`; `v1.0.0`, `v1.0.1`, and `v1.1.0` have immutable GitHub Releases.
 - `1.1.0` adds the `/connect` `Muse Agent` row and the login status built on
   it; its record and hashes are in [`provenance.md`](provenance.md).
 - `1.0.1` is documentation-only: no source, `dist/`, dependency, export,
@@ -46,7 +45,7 @@ publish, a staged upload, a tag, or a push.
   then.
 - `docs/integration-landscape.md` is an owner-modified file and is deliberately
   not part of a release commit.
-- The published version is `1.3.2`. The public API below is unchanged from
+- The published version is `1.3.3`. The public API below is unchanged from
   `1.0.0`. npm,
   the tag, the provenance attestation, and the Release all name the same commit.
 
