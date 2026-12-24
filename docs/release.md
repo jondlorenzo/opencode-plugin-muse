@@ -6,12 +6,12 @@ publish, a staged upload, a tag, or a push.
 
 ## Current public state
 
-- npm `latest` is `1.3.0`, from tag `v1.3.0`: the agent-switch rebuild on the
-  verified developer-prompt lane (Plan-to-Build takes effect under the new
-  agent prompt), the tool-less one-off placeholder fix that lets the prompt
-  probe verify that lane, and internal lean refactors with no API change. It
-  carries a new `dist/` (212 files, hash `91ca1f0b5639f6dd2c4f131287b334bc9e33039e2f76faa76b0704a1af5e7a80`); `1.2.1` below stays the
-  documentation-only release.
+- npm `latest` is `1.3.1`, from tag `v1.3.1`: the provider display rename
+  ("Muse Code" to "Muse Agent"; provider id unchanged), the `@opencode/plugin`
+  pin bump to 2.6.7, and npm overrides pinning patched `glob`/`minimatch`
+  until upstream ships fixed pins (anomalyco/opencode#63160). It carries a
+  new `dist/` (212 files, hash `83e0840a2029d9c89a87419a5ff8db461a2dc82ee6c4be61ece3a5baf1a14545`);
+  `1.3.0` below stays the agent-switch release.
 - `1.2.0`, published 2026-12-09 from tag `v1.2.0` (commit `e6ab1a8`), carries
   the transcript-renderer rewrite (suffix retention with loss accounting), the
   media pipeline, and the pin bump to `@muse-code/sdk` 1.4.28 /
@@ -19,8 +19,8 @@ publish, a staged upload, a tag, or a push.
   2026-12-08. `restart-live`, `fork-live`, and `model-live` pass on that pair;
   `containment-live`'s tool-call turn was quota-blocked (429, reset
   2026-12-09T03:15:47Z) after its tool-listing turn proved bridge-only tools.
-- The tags are `v0.1.12`, `v1.0.0`, `v1.0.1`, `v1.1.0`, `v1.2.0`, `v1.2.1`, and
-  `v1.3.0`; `v1.0.0`, `v1.0.1`, and `v1.1.0` have immutable GitHub Releases.
+- The tags are `v0.1.12`, `v1.0.0`, `v1.0.1`, `v1.1.0`, `v1.2.0`, `v1.2.1`,
+  `v1.3.0`, and `v1.3.1`; `v1.0.0`, `v1.0.1`, and `v1.1.0` have immutable GitHub Releases.
 - `1.1.0` adds the `/connect` `Muse Agent` row and the login status built on
   it; its record and hashes are in [`provenance.md`](provenance.md).
 - `1.0.1` is documentation-only: no source, `dist/`, dependency, export,
@@ -46,7 +46,7 @@ publish, a staged upload, a tag, or a push.
   then.
 - `docs/integration-landscape.md` is an owner-modified file and is deliberately
   not part of a release commit.
-- The published version is `1.3.0`. The public API below is unchanged from
+- The published version is `1.3.1`. The public API below is unchanged from
   `1.0.0`. npm,
   the tag, the provenance attestation, and the Release all name the same commit.
 

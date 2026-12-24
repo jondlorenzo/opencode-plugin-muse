@@ -118,6 +118,17 @@ test-only wrapper removals):
 tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
 hash. Published `1.3.0` from tag `v1.3.0` with that hash.
 
+Prepared 1.3.1 (1.3.0 plus the provider display rename, the
+`@opencode/plugin` pin bump to 2.6.7, and the glob/minimatch overrides):
+
+```text
+83e0840a2029d9c89a87419a5ff8db461a2dc82ee6c4be61ece3a5baf1a14545
+```
+
+212 files, built from the committed lockfile with node 24.22.1, npm 11.19.1, and
+tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
+hash. Published `1.3.1` from tag `v1.3.1` with that hash.
+
 Historical tree (base + patches 1-5) at `bcfabcb`, earlier record:
 
 ```text
