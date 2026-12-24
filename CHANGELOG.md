@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.3
+
+### Fixed
+
+- A tool call handed to a step that already closed no longer parks the
+  native turn forever: the next step detects the unresolved handed-off call,
+  closes the turn instead of steering into it, and the handed-off calls are
+  rejected on close. Calls still queued for the next step are untouched.
+
 ## 1.3.2
 
 ### Changed

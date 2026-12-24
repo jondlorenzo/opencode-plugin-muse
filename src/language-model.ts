@@ -513,6 +513,13 @@ export class MuseLanguageModel implements LanguageModelV3 {
       // without closing the first fails ("Turn ... is still running"). Closing
       // it first makes Muse answer in text 20/20, and leaves the session's
       // tools working on the next turn 12/12.
+      // A call handed to an earlier step whose result this step does not
+      // carry will never resolve: the step that owed it already closed, so
+      // the native turn is parked forever and steering would swallow this
+      // message into it. Close the turn first; if that fails the steer below
+      // is still the fallback. Calls queued before this step attached are
+      // not abandoned here — this step is the one that hands them off.
+      if (live.unresolvedHandedOff().length > 0) await this.closeCappedTurn(live);
       if (options.toolChoice?.type === "none") await this.closeCappedTurn(live);
       const running = live.hasActiveTurn ? live.activeTurnId : null;
       // A steer that was delivered — acked, or ambiguous with a host that may
@@ -677,6 +684,11 @@ export class MuseLanguageModel implements LanguageModelV3 {
           if (!signal.aborted) throw error;
         }
       }
+    } else if (live.unresolvedHandedOff().length > 0) {
+      // A continuation step that does not carry the result for a call an
+      // earlier step handed off: attaching would wait on a turn parked
+      // forever. Close it so the step settles instead of hanging.
+      await this.closeCappedTurn(live);
     }
 
     // What the delivered body cost, or `undefined` on a delta: a delta sends
@@ -859,6 +871,11 @@ export class MuseLanguageModel implements LanguageModelV3 {
     } catch {
       return;
     }
+    // The interrupt was accepted: no result for a handed-off call can arrive
+    // now, and the finish event may lag or never come. Reject those here
+    // rather than leaving the bridge parked on a dead turn; calls still
+    // queued for the next step are untouched.
+    live.rejectHandedOff(new Error("Turn closed before the tool result arrived"));
     // The turn is over as far as Muse is concerned; wait for its finish event
     // so the next start is not refused, and force the flag if it never comes.
     for (let waited = 0; waited < 20 && live.hasActiveTurn; waited += 1) {
