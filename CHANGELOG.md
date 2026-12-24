@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.1
+
+### Fixed
+
+- The provider now displays as "Muse Agent" instead of "Muse Code", matching
+  the existing Muse Agent integration name. The provider id (`muse`), exports,
+  and `MUSE_*` variables are unchanged.
+
+### Changed
+
+- The `@opencode/plugin` pin is bumped from 2.4.6 to 2.6.7.
+- npm overrides pin patched `glob` (14.0.9) and `minimatch` (11.0.22) over the
+  versions `@opencode/util` still pins upstream (anomalyco/opencode#63160
+  pending). Overrides apply when this package is the install root; they will
+  be removed once upstream ships fixed pins.
+
 ## 1.3.0
 
 ### Fixed

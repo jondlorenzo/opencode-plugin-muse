@@ -65,7 +65,7 @@ const ADAPTER_VERSION = packageVersion();
 const CONTRACT_VERSION = "1";
 
 const PLUGIN_ID = "opencode-muse";
-const PROVIDER_NAME = "Muse Code";
+const PROVIDER_NAME = "Muse Agent";
 const PROVIDER_PACKAGE = "aisdk:muse";
 /** Models.dev's canonical provider for the Muse models; also the GUI icon. */
 const PROVIDER_CANONICAL = "meta";

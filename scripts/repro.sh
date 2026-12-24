@@ -3,11 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 1.3.0 candidate: 1.2.1 plus the agent-switch rebuild on the pass lane, the
-# tool-less one-off placeholder fix, and the lean refactors (boolean delivered
-# flag, historyState snapshot, recordStep). The published 0.1.9 and
-# 1.0.0/1.0.1/1.1.0/1.2.0/1.2.1 recorded hashes stay in docs/provenance.md.
-EXPECTED=91ca1f0b5639f6dd2c4f131287b334bc9e33039e2f76faa76b0704a1af5e7a80
+# 1.3.1 candidate: 1.3.0 plus the provider display rename (Muse Code ->
+# Muse Agent), the @opencode/plugin pin bump to 2.6.7, and the
+# glob/minimatch overrides. The published 0.1.9 and
+# 1.0.0/1.0.1/1.1.0/1.2.0/1.2.1/1.3.0 recorded hashes stay in docs/provenance.md.
+EXPECTED=83e0840a2029d9c89a87419a5ff8db461a2dc82ee6c4be61ece3a5baf1a14545
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 
