@@ -526,6 +526,9 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     const approvalMode = input.toolBridge !== undefined ? "allowAll" : input.approvalMode;
     const startParams = () => ({
       workspaceRoot: input.cwd,
+      // Muse's authenticated provider is `meta`; without this the host can
+      // fall back to provider `muse`, which has no login.
+      providerId: "meta",
       ...(input.model ? { modelId: input.model } : {}),
       ...(approvalMode ? { approvalMode } : {}),
       ...(config === undefined ? {} : { config }),

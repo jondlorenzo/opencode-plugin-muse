@@ -186,7 +186,8 @@ Patch 3 is this repository's own change and is not in any published tarball:
 
 - `src/host-config.ts` (new): writes a private `settings.json` and links `auth.json`
   into it, so `muse serve` starts with `run.toolset` pinned to the bridge, a short
-  control prompt in place of Muse's base prompt, and Muse's own compaction deferred.
+  control prompt in place of Muse's base prompt, and Muse's compaction
+  thresholds set low so Muse compacts first.
 - `src/plugin.ts`: starts the host with that private `XDG_CONFIG_HOME`; keeps
   `MUSE_PRESET` as an override and `empty` as the fallback when the file cannot be
   written.

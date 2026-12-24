@@ -85,11 +85,11 @@ export interface HostConfigOptions {
   /** Toolset allowlist; defaults to the bridge namespace. */
   readonly toolset?: readonly string[];
   /**
-   * Compaction thresholds. Opencode owns compaction: Muse compacts only its
-   * own native history, and a Muse-side compaction would rewrite context this
-   * plugin cannot see or fingerprint. The host requires soft < hard and
-   * refuses 1/1, so the defaults sit at the window's edge, above opencode's
-   * own limit, leaving the decision to opencode.
+   * Compaction thresholds as fractions of the model window. Muse owns
+   * compaction: its summary preserves the facts opencode's digest drops
+   * (see `test/compaction-live.test.ts`), so the defaults fire the backend
+   * first and leave opencode's compaction as the emergency fallback above
+   * them. The host requires soft < hard and refuses 1/1.
    */
   readonly softThreshold?: number;
   readonly hardThreshold?: number;
@@ -217,6 +217,10 @@ export async function writeMuseHostConfig(
 
   const settings: Record<string, unknown> = {
     schema_version: 1,
+    // Pin the provider explicitly: without it Muse falls back to provider
+    // `muse`, which has no login, while the plugin's models route through
+    // the authenticated `meta` profile.
+    provider: "meta",
     run: {
       toolset: [...(options.toolset ?? BRIDGE_TOOLSET)],
       system_prompt: options.systemPrompt ?? CONTROL_SYSTEM_PROMPT,
@@ -235,12 +239,15 @@ export async function writeMuseHostConfig(
       foreign_personal_rules: false,
       foreign_personal_skills: false,
     },
-    // Muse must not compact. Deferring both thresholds to the window's edge
-    // (the host refuses 1/1, and exposes no disable switch) leaves compaction
-    // to opencode, which owns the transcript this provider is asked to render.
+    // Muse compacts first. On a 1M window the hard threshold fires near
+    // 100K tokens: below the measured context-rot point and below
+    // opencode's emergency trigger, so the backend summary is the one
+    // that survives. The adapter reseeds on `history.compacted` either way.
+    // ponytail: fractions assume windows of 128K+; smaller windows compact
+    // early, which is the safe direction.
     context_compaction: {
-      soft_threshold: options.softThreshold ?? 0.99,
-      hard_threshold: options.hardThreshold ?? 0.995,
+      soft_threshold: options.softThreshold ?? 0.08,
+      hard_threshold: options.hardThreshold ?? 0.1,
     },
   };
   const settingsPath = join(dir, "settings.json");

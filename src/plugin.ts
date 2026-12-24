@@ -180,7 +180,7 @@ export function toModelInfo(
     capabilities: { tools: true, input: ["text", "image"], output: ["text"], temperature: false },
     variants: variants.map((variant) => ({ id: Model.VariantID.make(String(variant)) })),
     time: { released: Number.isFinite(released) && released > 0 ? released : 0 },
-    limit: { context: contextLimit, output: outputLimit },
+    limit: { context: contextLimit, input: contextLimit, output: outputLimit },
   };
 }
 
@@ -556,7 +556,7 @@ export const MusePlugin = Plugin.define({
       ),
       thresholds:
         typeof settings?.context_compaction?.hard_threshold === "number" &&
-        settings.context_compaction.hard_threshold >= 0.99,
+        settings.context_compaction.hard_threshold < 0.5,
       skills: hostConfig?.diagnostics.skills ?? "unknown",
     };
     if (containmentMode !== "off") {
@@ -786,7 +786,12 @@ export const MusePlugin = Plugin.define({
       stopLoginWatch();
       await registry.closeAll();
       await adapter.close();
-      hostConfig?.remove();
+      // Do not delete the private config dir here. An opencode hot reload (a
+      // rebuild of this local plugin) can dispose this instance while one of
+      // its `muse serve` hosts is still serving a session; removing the dir
+      // strips that host's settings and auth link, so every later turn fails
+      // "not logged in". These dirs are 0700, hold only settings and an auth
+      // symlink, and /tmp reclaims them.
     };
   },
 });

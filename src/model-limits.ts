@@ -4,9 +4,10 @@ import { CONTRIBUTOR_SUFFIX } from "./host.js";
  * Model limits without a lying fallback.
  *
  * The old code reported 1,048,576 tokens whenever the catalog omitted a
- * context limit. That is the worst direction to be wrong: opencode compacts
- * late, Muse compacts first, and the adapter cannot see the rewrite. An
- * unknown window must fall back *below* the real one, never above it.
+ * context limit. That is the worst direction to be wrong: Muse compacts
+ * first at a fraction of the window, and an overstated window delays that
+ * past opencode's emergency trigger. An unknown window must fall back
+ * *below* the real one, never above it.
  */
 
 export const FALLBACK_CONTEXT_LIMIT = 128_000;

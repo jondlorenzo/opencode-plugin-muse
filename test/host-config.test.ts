@@ -15,6 +15,7 @@ import {
 
 interface Settings {
   schema_version: number;
+  provider: string;
   run: {
     toolset: string[];
     system_prompt: string;
@@ -51,6 +52,7 @@ describe("host config", () => {
     try {
       const settings = settingsAt(config.settingsPath);
       expect(settings.schema_version).toBe(1);
+      expect(settings.provider).toBe("meta");
       expect(settings.run.toolset).toEqual([...BRIDGE_TOOLSET]);
       expect(settings.run.system_prompt).toBe(CONTROL_SYSTEM_PROMPT);
       expect(settings.run.workflow_trigger_mode).toBe("off");
@@ -59,7 +61,7 @@ describe("host config", () => {
         meta_context_note_enabled: false,
         session_identity_enabled: false,
       });
-      expect(settings.context_compaction).toEqual({ soft_threshold: 0.99, hard_threshold: 0.995 });
+      expect(settings.context_compaction).toEqual({ soft_threshold: 0.08, hard_threshold: 0.1 });
       expect(settings.context).toEqual({
         foreign_personal_rules: false,
         foreign_personal_skills: false,

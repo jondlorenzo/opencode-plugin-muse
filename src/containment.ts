@@ -35,7 +35,7 @@ export interface HostConfigFacts {
    * them. The `loop.configured-off` check is named and worded for that limit.
    */
   readonly remindersConfiguredOff: boolean;
-  /** Compaction thresholds sit at the window edge. */
+  /** Backend compaction thresholds sit below opencode's trigger. */
   readonly thresholds: boolean;
   readonly skills: "enumerated" | "empty" | "failed" | "unknown";
 }
@@ -170,14 +170,14 @@ export function evaluateContainment(input: ContainmentInputs): ContainmentCheck[
       "set runtime_capabilities reminders off; treat an unknown kind as a report, not a crash",
     ),
     check(
-      "history.opencode-authority",
-      "no Muse rewrite without a reseed",
+      "history.backend-authority",
+      "backend compaction is reseeded, never invisible",
       true,
       historyStatus,
       config === null
         ? "no private host config observed"
         : `thresholds=${config.thresholds} compactions=${input.compactions ?? 0}`,
-      "keep soft/hard thresholds at the edge and reseed on a compaction item or pressure",
+      "keep soft/hard thresholds low so Muse compacts before opencode's emergency trigger; reseed on a compaction item or pressure",
     ),
     check(
       "prompt.instructions",

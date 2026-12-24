@@ -156,6 +156,11 @@ session this is the common case; the open items are recorded in
 the threshold and compact repeatedly. The W1 runs used `keep.tokens: 0` in the
 clamped window to avoid that artifact; 400 looped 26 times on the old arm.
 
+- Muse's backend compaction thresholds default low (0.08/0.10 of the window),
+  so Muse compacts first and opencode's compaction is the emergency fallback.
+  The survival checklist for the backend path is `test/compaction-live.test.ts`;
+  the rows above remain the evidence for the emergency path.
+
 Muse SDK versions move in lockstep with the CLI. Treat the pair as one
 compatibility unit and upgrade them together.
 
