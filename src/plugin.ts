@@ -14,7 +14,13 @@ import {
   formatContainmentReport,
   type HostConfigFacts,
 } from "./containment.js";
-import { BRIDGE_TOOLSET, MUSE_REMINDERS, writeMuseHostConfig, type HostConfigPaths } from "./host-config.js";
+import {
+  BRIDGE_TOOLSET,
+  MUSE_REMINDERS,
+  deriveCompactionThresholds,
+  writeMuseHostConfig,
+  type HostConfigPaths,
+} from "./host-config.js";
 import {
   describeHostFacts,
   hasSchemaDrift,
@@ -543,6 +549,13 @@ export const MusePlugin = Plugin.define({
           context_compaction?: { soft_threshold?: unknown; hard_threshold?: unknown };
         }
       | undefined;
+    // The assert: the backend thresholds actually written must sit strictly
+    // below opencode's own compaction trigger — the fraction derived from the
+    // user's compaction.buffer when one is readable, else the legacy 0.5 cap —
+    // or opencode's digest would win the race the backend summary wins on facts.
+    const compactionTrigger = deriveCompactionThresholds()?.triggerFraction ?? 0.5;
+    const softThreshold = settings?.context_compaction?.soft_threshold;
+    const hardThreshold = settings?.context_compaction?.hard_threshold;
     const configFacts: HostConfigFacts = {
       privateConfig: hostConfig !== undefined,
       toolset:
@@ -555,8 +568,11 @@ export const MusePlugin = Plugin.define({
         (name) => settings?.runtime_capabilities?.[`plugin:tbh-reminders:reminder:${name}`]?.enabled === false,
       ),
       thresholds:
-        typeof settings?.context_compaction?.hard_threshold === "number" &&
-        settings.context_compaction.hard_threshold < 0.5,
+        typeof softThreshold === "number" &&
+        typeof hardThreshold === "number" &&
+        softThreshold > 0 &&
+        softThreshold < hardThreshold &&
+        hardThreshold < compactionTrigger,
       skills: hostConfig?.diagnostics.skills ?? "unknown",
     };
     if (containmentMode !== "off") {

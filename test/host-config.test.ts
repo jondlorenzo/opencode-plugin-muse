@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BRIDGE_TOOLSET,
+  COMPACTION_REFERENCE_WINDOW,
   CONTROL_SYSTEM_PROMPT,
   MUSE_REMINDERS,
   collectSkillsOff,
   collectSkillsOffReport,
+  compactionThresholdsFromBuffer,
+  deriveCompactionThresholds,
   userMuseConfigDir,
   writeMuseHostConfig,
   type HostConfigOptions,
@@ -179,6 +182,73 @@ describe("host config", () => {
       const settings = settingsAt(config.settingsPath);
       expect(settings.run.system_prompt).toBe("custom");
       expect(settings.run.toolset).toEqual(["mcp__other__*"]);
+      expect(settings.context_compaction).toEqual({ soft_threshold: 0.9, hard_threshold: 0.95 });
+    } finally {
+      config.remove();
+    }
+  });
+
+  test("derives thresholds from a numeric compaction.buffer with comments", async () => {
+    const base = home();
+    const opencodeConfigPath = join(base, "opencode.jsonc");
+    writeFileSync(
+      opencodeConfigPath,
+      [
+        "{",
+        "  // leave ~150K as the emergency fallback",
+        '  "compaction": { "auto": true, "keep": { "tokens": 25000 }, "buffer": 850000 },',
+        "}",
+      ].join("\n"),
+      "utf8",
+    );
+    const derived = deriveCompactionThresholds({ opencodeConfigPath });
+    expect(derived).toEqual({ softThreshold: 0.1212, hardThreshold: 0.1515, triggerFraction: 0.1894 });
+    const config = await write({ baseDir: base, homeDirectory: base, opencodeConfigPath });
+    try {
+      const settings = settingsAt(config.settingsPath);
+      expect(settings.context_compaction).toEqual({ soft_threshold: 0.1212, hard_threshold: 0.1515 });
+      // The treaty assert's shape: written hard sits below opencode's trigger.
+      expect(settings.context_compaction.hard_threshold).toBeLessThan(derived?.triggerFraction as number);
+    } finally {
+      config.remove();
+    }
+  });
+
+  test("derives capped thresholds from a percent compaction.buffer", () => {
+    expect(compactionThresholdsFromBuffer("15%")).toEqual({
+      softThreshold: 0.4,
+      hardThreshold: 0.5,
+      triggerFraction: 0.85,
+    });
+    expect(compactionThresholdsFromBuffer("850000")).toEqual({
+      softThreshold: 0.1212,
+      hardThreshold: 0.1515,
+      triggerFraction: 0.1894,
+    });
+  });
+
+  test("derives nothing from an oversized or empty buffer", () => {
+    expect(compactionThresholdsFromBuffer(COMPACTION_REFERENCE_WINDOW)).toBeUndefined();
+    expect(compactionThresholdsFromBuffer(COMPACTION_REFERENCE_WINDOW + 1)).toBeUndefined();
+    expect(compactionThresholdsFromBuffer(0)).toBeUndefined();
+    expect(compactionThresholdsFromBuffer("")).toBeUndefined();
+    expect(compactionThresholdsFromBuffer(undefined)).toBeUndefined();
+    expect(deriveCompactionThresholds({ opencodeConfigPath: join(home(), "missing.jsonc") })).toBeUndefined();
+  });
+
+  test("explicit threshold overrides beat a readable buffer", async () => {
+    const base = home();
+    const opencodeConfigPath = join(base, "opencode.jsonc");
+    writeFileSync(opencodeConfigPath, '{ "compaction": { "buffer": 850000 } }', "utf8");
+    const config = await write({
+      baseDir: base,
+      homeDirectory: base,
+      opencodeConfigPath,
+      softThreshold: 0.9,
+      hardThreshold: 0.95,
+    });
+    try {
+      const settings = settingsAt(config.settingsPath);
       expect(settings.context_compaction).toEqual({ soft_threshold: 0.9, hard_threshold: 0.95 });
     } finally {
       config.remove();

@@ -177,7 +177,7 @@ export function evaluateContainment(input: ContainmentInputs): ContainmentCheck[
       config === null
         ? "no private host config observed"
         : `thresholds=${config.thresholds} compactions=${input.compactions ?? 0}`,
-      "keep soft/hard thresholds low so Muse compacts before opencode's emergency trigger; reseed on a compaction item or pressure",
+      "derive soft/hard thresholds from opencode's compaction.buffer below its trigger so Muse compacts first; reseed on a compaction item or pressure",
     ),
     check(
       "prompt.instructions",
