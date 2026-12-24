@@ -157,7 +157,7 @@ describe("containment report", () => {
     for (const id of [
       "tools.bridge-only",
       "loop.configured-off",
-      "history.opencode-authority",
+      "history.backend-authority",
       "prompt.instructions",
       "quota.no-utility-turns",
       "session.transport-only",

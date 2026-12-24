@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -85,14 +86,20 @@ export interface HostConfigOptions {
   /** Toolset allowlist; defaults to the bridge namespace. */
   readonly toolset?: readonly string[];
   /**
-   * Compaction thresholds. Opencode owns compaction: Muse compacts only its
-   * own native history, and a Muse-side compaction would rewrite context this
-   * plugin cannot see or fingerprint. The host requires soft < hard and
-   * refuses 1/1, so the defaults sit at the window's edge, above opencode's
-   * own limit, leaving the decision to opencode.
+   * Compaction thresholds as fractions of the model window. Muse owns
+   * compaction: its summary preserves the facts opencode's digest drops
+   * (see `test/compaction-live.test.ts`), so the defaults fire the backend
+   * first and leave opencode's compaction as the emergency fallback above
+   * them. The host requires soft < hard and refuses 1/1.
    */
   readonly softThreshold?: number;
   readonly hardThreshold?: number;
+  /**
+   * Path to the user's opencode config, read only for `compaction.buffer`
+   * when deriving thresholds. Defaults to the usual XDG locations; a path
+   * that does not exist simply derives nothing.
+   */
+  readonly opencodeConfigPath?: string;
   /** Parent for the temporary directory; defaults to `os.tmpdir()`. */
   readonly baseDir?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -124,6 +131,169 @@ export function userMuseConfigDir(options: HostConfigOptions = {}): string {
     ? env.XDG_CONFIG_HOME
     : join(homeDirectory, ".config");
   return join(root, "muse");
+}
+
+/**
+ * Reference window for turning a numeric opencode `compaction.buffer` (a token
+ * count) into a fraction. A numeric buffer is only meaningful against the
+ * window it was tuned for; 1M is the window this plugin has always reported
+ * for Muse models when the catalog omits a limit.
+ * ponytail: one fraction must serve every model, so smaller windows compact
+ * earlier than the opencode trigger derived here. Safe direction.
+ */
+export const COMPACTION_REFERENCE_WINDOW = 1_048_576;
+
+export interface DerivedCompactionThresholds {
+  readonly softThreshold: number;
+  readonly hardThreshold: number;
+  /** Fraction of the window at which opencode itself would compact. */
+  readonly triggerFraction: number;
+}
+
+const round4 = (value: number): number => Math.round(value * 10000) / 10000;
+
+/**
+ * Backend thresholds derived from opencode's `compaction.buffer`: a numeric
+ * buffer is tokens held back from the window end, a `"15%"`-style buffer is a
+ * percentage held back. The backend hard threshold sits at 80% of the way to
+ * opencode's trigger (capped at 0.5) so Muse still compacts first; soft is
+ * 80% of hard. A numeric buffer at or beyond the reference window is one
+ * opencode itself ignores (it falls back to a 15% buffer), so it derives
+ * nothing here either.
+ */
+export function compactionThresholdsFromBuffer(
+  buffer: unknown,
+  referenceWindow: number = COMPACTION_REFERENCE_WINDOW,
+): DerivedCompactionThresholds | undefined {
+  let triggerFraction: number | undefined;
+  const fromTokens = (tokens: number): number | undefined =>
+    Number.isFinite(tokens) && tokens > 0 && tokens < referenceWindow
+      ? (referenceWindow - tokens) / referenceWindow
+      : undefined;
+  if (typeof buffer === "number") {
+    triggerFraction = fromTokens(buffer);
+  } else if (typeof buffer === "string") {
+    const text = buffer.trim();
+    if (text.endsWith("%")) {
+      const percent = Number(text.slice(0, -1));
+      if (Number.isFinite(percent) && percent > 0 && percent < 100) {
+        triggerFraction = 1 - percent / 100;
+      }
+    } else {
+      triggerFraction = fromTokens(Number(text));
+    }
+  }
+  if (triggerFraction === undefined || triggerFraction <= 0) return undefined;
+  const hardThreshold = round4(Math.min(triggerFraction * 0.8, 0.5));
+  return {
+    softThreshold: round4(hardThreshold * 0.8),
+    hardThreshold,
+    triggerFraction: round4(triggerFraction),
+  };
+}
+
+/** Remove `//` and block comments outside strings; JSONC configs carry them. */
+function stripJsonComments(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i] as string;
+    if (inString) {
+      out += ch;
+      if (ch === "\\") {
+        out += text[i + 1] ?? "";
+        i++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** Best-effort `compaction.buffer` read; full parse first, regex fallback. */
+function readBufferFromOpencodeConfig(path: string): unknown {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+  const stripped = stripJsonComments(text);
+  try {
+    const parsed = JSON.parse(stripped.replace(/,\s*([}\]])/g, "$1")) as {
+      compaction?: { buffer?: unknown };
+    };
+    if (parsed?.compaction?.buffer !== undefined) return parsed.compaction.buffer;
+  } catch {
+    // Fall through to the regex read below.
+  }
+  const match = stripped.match(
+    /"compaction"\s*:\s*\{[\s\S]*?"buffer"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?)/,
+  );
+  if (match?.[1] === undefined) return undefined;
+  try {
+    return JSON.parse(match[1]) as unknown;
+  } catch {
+    return match[1].replace(/^"|"$/g, "");
+  }
+}
+
+function opencodeConfigCandidates(options: HostConfigOptions): string[] {
+  if (options.opencodeConfigPath !== undefined) return [options.opencodeConfigPath];
+  const env = options.env ?? process.env;
+  const homeDirectory = options.homeDirectory ?? homedir();
+  const configHome =
+    env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME)
+      ? env.XDG_CONFIG_HOME
+      : join(homeDirectory, ".config");
+  const candidates: string[] = [];
+  if (env.OPENCODE_CONFIG) candidates.push(env.OPENCODE_CONFIG);
+  if (env.OPENCODE_CONFIG_DIR) {
+    candidates.push(
+      join(env.OPENCODE_CONFIG_DIR, "opencode.jsonc"),
+      join(env.OPENCODE_CONFIG_DIR, "opencode.json"),
+    );
+  }
+  candidates.push(
+    join(configHome, "opencode", "opencode.jsonc"),
+    join(configHome, "opencode", "opencode.json"),
+  );
+  return candidates;
+}
+
+/**
+ * Thresholds derived from the user's opencode `compaction.buffer`, or
+ * undefined when no readable buffer exists (no config, no buffer set, or a
+ * buffer opencode itself would ignore). Callers fall back to 0.08/0.10.
+ */
+export function deriveCompactionThresholds(
+  options: HostConfigOptions = {},
+): DerivedCompactionThresholds | undefined {
+  for (const path of opencodeConfigCandidates(options)) {
+    if (!existsSync(path)) continue;
+    const derived = compactionThresholdsFromBuffer(readBufferFromOpencodeConfig(path));
+    if (derived !== undefined) return derived;
+  }
+  return undefined;
 }
 
 const execFileAsync = promisify(execFile);
@@ -215,8 +385,19 @@ export async function writeMuseHostConfig(
   const dir = join(xdg, "muse");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 
+  // Explicit overrides win; otherwise derive from the user's opencode
+  // compaction.buffer. No readable buffer derives undefined and defaults apply.
+  const derivedThresholds =
+    options.softThreshold === undefined && options.hardThreshold === undefined
+      ? deriveCompactionThresholds(options)
+      : undefined;
+
   const settings: Record<string, unknown> = {
     schema_version: 1,
+    // Pin the provider explicitly: without it Muse falls back to provider
+    // `muse`, which has no login, while the plugin's models route through
+    // the authenticated `meta` profile.
+    provider: "meta",
     run: {
       toolset: [...(options.toolset ?? BRIDGE_TOOLSET)],
       system_prompt: options.systemPrompt ?? CONTROL_SYSTEM_PROMPT,
@@ -235,12 +416,17 @@ export async function writeMuseHostConfig(
       foreign_personal_rules: false,
       foreign_personal_skills: false,
     },
-    // Muse must not compact. Deferring both thresholds to the window's edge
-    // (the host refuses 1/1, and exposes no disable switch) leaves compaction
-    // to opencode, which owns the transcript this provider is asked to render.
+    // Muse compacts first, at thresholds derived from opencode's own
+    // compaction.buffer when one is readable (see deriveCompactionThresholds),
+    // so both sides track the level the user configured, with the backend
+    // firing below opencode's trigger. Without a readable buffer the
+    // 0.08/0.10 defaults stand. The adapter reseeds on
+    // `history.compacted` either way.
+    // ponytail: fractions assume windows of 128K+; smaller windows compact
+    // early, which is the safe direction.
     context_compaction: {
-      soft_threshold: options.softThreshold ?? 0.99,
-      hard_threshold: options.hardThreshold ?? 0.995,
+      soft_threshold: options.softThreshold ?? derivedThresholds?.softThreshold ?? 0.08,
+      hard_threshold: options.hardThreshold ?? derivedThresholds?.hardThreshold ?? 0.1,
     },
   };
   const settingsPath = join(dir, "settings.json");

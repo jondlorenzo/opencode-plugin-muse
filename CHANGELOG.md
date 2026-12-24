@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.2
+
+### Changed
+
+- Muse's backend now compacts first: its soft/hard thresholds derive from
+  opencode's `compaction.buffer` (80% of its trigger fraction, capped at 0.5;
+  fallback 0.08/0.10), leaving opencode's digest as the emergency fallback
+  above them. On identical planted-fact sessions the backend summary recalled
+  12/12 checklist items where opencode's digest recalled 0/12 through both its
+  manual and automatic triggers; `test/compaction-live.test.ts` is the
+  regression gate.
+- Models now report `limit.input` equal to their context limit alongside the
+  existing `limit.context` and `limit.output`.
+
 ## 1.3.1
 
 ### Fixed

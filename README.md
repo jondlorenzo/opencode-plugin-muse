@@ -12,7 +12,7 @@ CLI.
 
 ```bash
 muse login
-opencode plugin add @jonathand34/opencode-plugin-muse@1.3.1
+opencode plugin add @jonathand34/opencode-plugin-muse@1.3.2
 ```
 
 Restart opencode and pick a Muse model:
@@ -24,7 +24,7 @@ opencode run -m muse/muse-ember-1.0 "hello"
 Or pin it in `opencode.jsonc`:
 
 ```jsonc
-{ "plugins": ["@jonathand34/opencode-plugin-muse@1.3.1"] }
+{ "plugins": ["@jonathand34/opencode-plugin-muse@1.3.2"] }
 ```
 
 Needs opencode 2.4.6 and Muse Code CLI 1.4.28 (the tested pair), already
@@ -72,7 +72,7 @@ default, so leaving it out changes nothing.
 {
   "plugins": [
     {
-      "package": "@jonathand34/opencode-plugin-muse@1.3.1",
+      "package": "@jonathand34/opencode-plugin-muse@1.3.2",
       "options": { "sessionLog": true }
     }
   ]
@@ -178,9 +178,9 @@ window, so the next turn continues the same Muse session instead of reseeding.
 It is off by default and stays opt-in: no value has been measured in the unit the
 subscription bills.
 
-The split is deliberate. opencode owns session ids, forks, rewinds, and the
-compaction decision; Muse owns the native inference transcript between
-compactions. The native session is a cache, and the digest is both the portable
+The split is deliberate. opencode owns session ids, forks, and rewinds;
+Muse owns the native inference transcript and compacts first, with
+opencode's digest as the emergency fallback. The native session is a cache, and the digest is both the portable
 fallback and the summary, so a model switch, a dropped window, or a refused
 resume still has the facts. A dropped native session costs a reseed, not the
 conversation. Evidence: [docs/native-history-evidence.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/native-history-evidence.md).

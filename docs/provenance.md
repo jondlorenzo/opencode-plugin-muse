@@ -129,6 +129,19 @@ Prepared 1.3.1 (1.3.0 plus the provider display rename, the
 tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
 hash. Published `1.3.1` from tag `v1.3.1` with that hash.
 
+Prepared 1.3.2 (1.3.1 plus backend-first compaction: Muse soft/hard
+thresholds derived from opencode's `compaction.buffer` below its trigger,
+`limit.input` reported equal to `limit.context`, pinned provider meta, and
+the `compaction-live` survival gate):
+
+```text
+a2097c89bce276b2e2bbba25573c2f575341c586a3e94d5f6a77a5184e12da45
+```
+
+212 files, built from the committed lockfile with node 24.22.1, npm 11.19.1, and
+tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
+hash. Published `1.3.2` from tag `v1.3.2` with that hash.
+
 Historical tree (base + patches 1-5) at `bcfabcb`, earlier record:
 
 ```text
@@ -186,7 +199,8 @@ Patch 3 is this repository's own change and is not in any published tarball:
 
 - `src/host-config.ts` (new): writes a private `settings.json` and links `auth.json`
   into it, so `muse serve` starts with `run.toolset` pinned to the bridge, a short
-  control prompt in place of Muse's base prompt, and Muse's own compaction deferred.
+  control prompt in place of Muse's base prompt, and Muse's compaction
+  thresholds set low so Muse compacts first.
 - `src/plugin.ts`: starts the host with that private `XDG_CONFIG_HOME`; keeps
   `MUSE_PRESET` as an override and `empty` as the fallback when the file cannot be
   written.

@@ -39,6 +39,7 @@ export const LOCAL_ONLY: readonly string[] = [];
  * cannot outlive its file.
  */
 export const LIVE_ONLY: readonly string[] = [
+  "test/compaction-live.test.ts",
   "test/containment-live.test.ts",
   "test/fork-live.test.ts",
   "test/model-live.test.ts",

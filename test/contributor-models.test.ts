@@ -106,7 +106,7 @@ describe("toModelInfo", () => {
       contextLimit: 111111,
       outputLimit: 22222,
     });
-    expect(info.limit).toEqual({ context: 111111, output: 22222 });
+    expect(info.limit).toEqual({ context: 111111, input: 111111, output: 22222 });
     expect(info).not.toHaveProperty("canonical");
   });
 

@@ -14,7 +14,13 @@ import {
   formatContainmentReport,
   type HostConfigFacts,
 } from "./containment.js";
-import { BRIDGE_TOOLSET, MUSE_REMINDERS, writeMuseHostConfig, type HostConfigPaths } from "./host-config.js";
+import {
+  BRIDGE_TOOLSET,
+  MUSE_REMINDERS,
+  deriveCompactionThresholds,
+  writeMuseHostConfig,
+  type HostConfigPaths,
+} from "./host-config.js";
 import {
   describeHostFacts,
   hasSchemaDrift,
@@ -180,7 +186,7 @@ export function toModelInfo(
     capabilities: { tools: true, input: ["text", "image"], output: ["text"], temperature: false },
     variants: variants.map((variant) => ({ id: Model.VariantID.make(String(variant)) })),
     time: { released: Number.isFinite(released) && released > 0 ? released : 0 },
-    limit: { context: contextLimit, output: outputLimit },
+    limit: { context: contextLimit, input: contextLimit, output: outputLimit },
   };
 }
 
@@ -543,6 +549,13 @@ export const MusePlugin = Plugin.define({
           context_compaction?: { soft_threshold?: unknown; hard_threshold?: unknown };
         }
       | undefined;
+    // The assert: the backend thresholds actually written must sit strictly
+    // below opencode's own compaction trigger — the fraction derived from the
+    // user's compaction.buffer when one is readable, else the legacy 0.5 cap —
+    // or opencode's digest would win the race the backend summary wins on facts.
+    const compactionTrigger = deriveCompactionThresholds()?.triggerFraction ?? 0.5;
+    const softThreshold = settings?.context_compaction?.soft_threshold;
+    const hardThreshold = settings?.context_compaction?.hard_threshold;
     const configFacts: HostConfigFacts = {
       privateConfig: hostConfig !== undefined,
       toolset:
@@ -555,8 +568,11 @@ export const MusePlugin = Plugin.define({
         (name) => settings?.runtime_capabilities?.[`plugin:tbh-reminders:reminder:${name}`]?.enabled === false,
       ),
       thresholds:
-        typeof settings?.context_compaction?.hard_threshold === "number" &&
-        settings.context_compaction.hard_threshold >= 0.99,
+        typeof softThreshold === "number" &&
+        typeof hardThreshold === "number" &&
+        softThreshold > 0 &&
+        softThreshold < hardThreshold &&
+        hardThreshold < compactionTrigger,
       skills: hostConfig?.diagnostics.skills ?? "unknown",
     };
     if (containmentMode !== "off") {
@@ -786,7 +802,12 @@ export const MusePlugin = Plugin.define({
       stopLoginWatch();
       await registry.closeAll();
       await adapter.close();
-      hostConfig?.remove();
+      // Do not delete the private config dir here. An opencode hot reload (a
+      // rebuild of this local plugin) can dispose this instance while one of
+      // its `muse serve` hosts is still serving a session; removing the dir
+      // strips that host's settings and auth link, so every later turn fails
+      // "not logged in". These dirs are 0700, hold only settings and an auth
+      // symlink, and /tmp reclaims them.
     };
   },
 });
