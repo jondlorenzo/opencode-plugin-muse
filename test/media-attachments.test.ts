@@ -124,6 +124,7 @@ describe("media/upload chunking", () => {
 
 describe("audio transcript cache", () => {
   test("prewarmed audio renders its transcript from the cache", async () => {
+    if (process.platform === "win32") return; // the fake transcriber is a shell script
     const dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-test-"));
     const script = join(dir, "fake-muse");
     await writeFile(script, "#!/bin/sh\nprintf 'hello from the audio\\n'\n");
@@ -190,6 +191,7 @@ describe("audio transcription opt-in (first-use consent)", () => {
   });
 
   test("MUSE_AUDIO_TRANSCRIBE=1 runs the transcriber and caches the transcript", async () => {
+    if (process.platform === "win32") return; // the fake transcriber is a shell script
     await withAudioEnv("1", async () => {
       const { script, marker } = await fakeTranscriber("opted-in");
       const part = partFor("opted-in");
