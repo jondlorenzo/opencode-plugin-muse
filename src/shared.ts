@@ -12,6 +12,102 @@ export function setGlobalRegistry(registry: MuseSessionRegistry): void {
 }
 
 /**
+ * Process-wide plugin activation claim, for runtime double-load detection.
+ *
+ * OpenCode loads every `plugins` entry that names this package — a package
+ * entry and a local directory, or the same entry twice — and each load runs
+ * `setup`. The second registration used to mask the first's verdicts: a
+ * strict-host or containment refusal in one copy left the other copy's
+ * provider live, so the session started anyway. The claim lives on
+ * `globalThis` for the same reason the registry does: two copies of the
+ * plugin (npm build, checkout source) are separate modules in one process,
+ * and only the process-global survives that split. The first `setup` claims
+ * the name ("server" here, "tui" in the TUI part — separate processes,
+ * separate claims); a later claim is a duplicate that waits for the first
+ * copy's outcome and mirrors it: `active` suppresses the second
+ * registration entirely, a refusal re-throws instead of starting unguarded.
+ *
+ * The claim only binds copies that carry it (≥1.4.0). A pre-guard copy
+ * cannot be suppressed from outside; the doctor's duplicate-entry warning
+ * is the config-level half of the same defence.
+ *
+ * A refusal is mirrored only briefly: a duplicate load is part of the same
+ * host startup burst, while a genuine reload after the operator fixes the
+ * cause (env, config, rebuild) must be allowed to try again. Cleanup of an
+ * active claim releases it immediately, so hot reloads re-claim cleanly.
+ */
+export type ActivationOutcome = "active" | { readonly refused: string };
+
+export type ActivationClaim =
+  | {
+      readonly kind: "primary";
+      readonly settle: (outcome: ActivationOutcome) => void;
+      readonly release: () => void;
+    }
+  | { readonly kind: "duplicate"; readonly outcome: Promise<ActivationOutcome> };
+
+/** How long a refusal is mirrored to a duplicate load before a retry may claim. */
+export const ACTIVATION_REFUSAL_MIRROR_MS = 2_000;
+
+interface ActivationSlot {
+  readonly token: symbol;
+  state: "pending" | "active" | "refused";
+  settledAtMs: number;
+  readonly promise: Promise<ActivationOutcome>;
+  readonly resolve: (outcome: ActivationOutcome) => void;
+}
+
+const ACTIVATION_KEY = "__opencodeMuseActivations__";
+
+function activationSlots(): Map<string, ActivationSlot> {
+  const record = globalThis as Record<string, unknown>;
+  const existing = record[ACTIVATION_KEY];
+  if (existing instanceof Map) return existing as Map<string, ActivationSlot>;
+  const created = new Map<string, ActivationSlot>();
+  record[ACTIVATION_KEY] = created;
+  return created;
+}
+
+export function claimActivation(
+  name: string,
+  now: () => number = Date.now,
+): ActivationClaim {
+  const slots = activationSlots();
+  const existing = slots.get(name);
+  if (existing !== undefined) {
+    const expired =
+      existing.state === "refused" && now() - existing.settledAtMs > ACTIVATION_REFUSAL_MIRROR_MS;
+    if (!expired) return { kind: "duplicate", outcome: existing.promise };
+    slots.delete(name);
+  }
+  const token = Symbol(name);
+  let resolveSlot!: (outcome: ActivationOutcome) => void;
+  const promise = new Promise<ActivationOutcome>((resolve) => {
+    resolveSlot = resolve;
+  });
+  const slot: ActivationSlot = {
+    token,
+    state: "pending",
+    settledAtMs: 0,
+    promise,
+    resolve: resolveSlot,
+  };
+  slots.set(name, slot);
+  return {
+    kind: "primary",
+    settle: (outcome) => {
+      if (slot.state !== "pending") return;
+      slot.state = outcome === "active" ? "active" : "refused";
+      slot.settledAtMs = now();
+      resolveSlot(outcome);
+    },
+    release: () => {
+      if (slots.get(name)?.token === token) slots.delete(name);
+    },
+  };
+}
+
+/**
  * The text of an opencode content array: plain string parts and `type: "text"`
  * parts, concatenated in order. Non-text parts (files, images) contribute
  * nothing; callers that need them read them separately.

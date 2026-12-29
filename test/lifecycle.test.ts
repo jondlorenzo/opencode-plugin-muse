@@ -350,6 +350,10 @@ describe("MuseHarnessSession turns", () => {
         turnId: "t1",
         message: { content: [{ type: "text", text: "hi" }] },
       });
+      // startTurn awaits attachment preparation before dispatching turn/start
+      // (video uploads are async even when this turn carries none), so the
+      // command — and the fake's `release` — do not exist yet synchronously.
+      await new Promise((resolve) => setTimeout(resolve, 0));
       session.handleNotification({
         method: "turn/started",
         params: { turnId: "native-real", commandId: "cmd-0", sessionId: "native" },
@@ -743,6 +747,8 @@ describe("MuseHarnessSession turns", () => {
         turnId: "t1",
         message: { content: [{ type: "text", text: "hi" }] },
       });
+      // As above: let the async turn/start dispatch register `release` first.
+      await new Promise((resolve) => setTimeout(resolve, 0));
       session.handleNotification({
         method: "item/started",
         params: {

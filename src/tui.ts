@@ -33,6 +33,7 @@ import {
   readContextToastNotice,
   type ContextToastNotice,
 } from "./context-notice.js";
+import { claimActivation } from "./shared.js";
 
 /** The id the TUI half registers under. */
 export const TUI_PLUGIN_ID = "opencode-muse";
@@ -119,18 +120,122 @@ export function showContextNotice(
   return true;
 }
 
+/**
+ * The last allowance notice this part saw, remembered because showing the
+ * toast removes the notice file — without this the footer token below would
+ * only ever render in the gap between the server writing the notice and the
+ * next poll clearing it. Cleared when its window resets.
+ */
+let rememberedAllowance: AllowanceNotice | null = null;
+
+/** Read the pending notice into memory (before any toast clears the file). */
+export function captureAllowanceNotice(
+  env: NodeJS.ProcessEnv = process.env,
+): AllowanceNotice | null {
+  const notice = readAllowanceNotice(env);
+  if (notice !== null) rememberedAllowance = notice;
+  return notice;
+}
+
+/** Test hook: forget the remembered notice. */
+export function resetRememberedAllowance(): void {
+  rememberedAllowance = null;
+}
+
+/**
+ * The footer status line: blank while everything is ordinary, a short token
+ * when it is not. Two states earn a token — the contributor lane (models
+ * route to their `-contributor` variants, which surprises people who set the
+ * flag once and forgot) and a pending allowance warning (so the wall is
+ * visible before the toast, and stays visible if the toast was missed).
+ * The toasts remain the delivery for detail; this is only persistence.
+ */
+export function footerStatusText(
+  env: NodeJS.ProcessEnv = process.env,
+  nowMs: number = Date.now(),
+): string {
+  const tokens: string[] = [];
+  const lane = env.MUSE_CONTRIBUTOR_MODE?.trim().toLowerCase();
+  if (lane === "1" || lane === "true" || lane === "on") tokens.push("lane:contributor");
+  if (rememberedAllowance !== null && isExpiredNotice(rememberedAllowance, nowMs)) {
+    rememberedAllowance = null;
+  }
+  const notice = rememberedAllowance ?? readAllowanceNotice(env);
+  if (notice !== null && !isExpiredNotice(notice, nowMs)) {
+    tokens.push(`allowance ${notice.usedPercent}%`);
+  }
+  return tokens.join(" · ");
+}
+
+/** The slice of the slot surface this part claims, kept structural for tests. */
+interface FooterSlotSurface {
+  readonly ui: {
+    readonly slot?: (claim: {
+      readonly append: string;
+      readonly render: () => unknown;
+    }) => () => void;
+  };
+}
+
 export const plugin: Plugin.Definition = {
   id: TUI_PLUGIN_ID,
-  setup(context) {
+  async setup(context) {
+    // Double-load guard, the TUI instance (see `claimActivation` in
+    // shared.ts): a second load of this part must not poll twice, show
+    // every notice twice, or claim the footer slot twice. The outcome is
+    // the server half's to decide — this part shares only the mechanism.
+    const claim = claimActivation("tui");
+    if (claim.kind === "duplicate") {
+      const outcome = await claim.outcome;
+      if (outcome !== "active") throw new Error(outcome.refused);
+      console.warn(
+        "[opencode-muse] duplicate TUI plugin load suppressed (a second plugins entry loaded this package again); remove the extra entry — `bun run doctor` names it",
+      );
+      return () => {};
+    }
+    claim.settle("active");
+    // Capture before the toast clears the file, so the footer token can
+    // outlive the toast it accompanies.
+    captureAllowanceNotice();
     showAllowanceNotice(context);
     showContextNotice(context);
     const timer = setInterval(() => {
+      captureAllowanceNotice();
       showAllowanceNotice(context);
       showContextNotice(context);
     }, NOTICE_POLL_MS);
     // A notice poll must never be the reason a process stays alive.
     timer.unref?.();
-    return () => clearInterval(timer);
+    // Append-only footer claim: blank while healthy, so it adds nothing to a
+    // normal session. `@opentui/solid` is the TUI host's peer renderer,
+    // present in the TUI process and absent in a plain bun load, so it is
+    // imported dynamically and any failure degrades to toast-only instead of
+    // breaking the part. Measured live (2026-12-28): `solid-js`'s own
+    // createElement produces elements this host silently does not render;
+    // the JSX-compiled `@opentui/solid` form is the one that paints.
+    let unslot: (() => void) | undefined;
+    try {
+      const slot = (context as unknown as FooterSlotSurface).ui.slot;
+      if (typeof slot === "function") {
+        const solid = (await import("@opentui/solid" as string)) as {
+          readonly createElement?: (type: string, props: unknown, ...children: unknown[]) => unknown;
+        };
+        if (typeof solid.createElement === "function") {
+          const createElement = solid.createElement;
+          unslot = slot({
+            append: "prompt.footer.status",
+            render: () => createElement("text", {}, footerStatusText()),
+          });
+        }
+      }
+    } catch {
+      unslot = undefined;
+    }
+    return () => {
+      clearInterval(timer);
+      unslot?.();
+      claim.release();
+    };
   },
 };
 

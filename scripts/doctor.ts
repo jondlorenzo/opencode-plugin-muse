@@ -18,9 +18,10 @@
  * home prefix folded to `~`.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { checkAllowance, parseAllowance } from "../src/allowance.js";
 import {
   canonicalRoot,
@@ -39,6 +40,17 @@ import { contributorModeFromEnv, MuseHost, shutdownLadder } from "../src/host.js
 import { hasSchemaDrift, hostFactsFrom } from "../src/host-facts.js";
 import { describeFilePermissions, ledgerPath, stateDirectory } from "../src/usage-ledger.js";
 import { packageVersion } from "../src/version.js";
+
+/**
+ * The package root holding `package.json`. From this source file that is one
+ * level up; from the compiled copy the shipped `bin` runs
+ * (`dist/scripts/doctor.js`) it is two. The first level that has a manifest
+ * wins, so both layouts read their own.
+ */
+function packageRoot(): string {
+  const oneUp = join(import.meta.dir, "..");
+  return existsSync(join(oneUp, "package.json")) ? oneUp : join(import.meta.dir, "..", "..");
+}
 
 type Status = "ok" | "warn" | "fail" | "skipped";
 
@@ -135,7 +147,7 @@ export function redact(text: string): string {
 }
 
 function versions(): Check {
-  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as {
+  const pkg = JSON.parse(readFileSync(join(packageRoot(), "package.json"), "utf8")) as {
     version?: string;
     dependencies?: Record<string, string>;
   };
@@ -162,7 +174,7 @@ function safeReal(path: string): string {
 
 /** The name this package is installed under, read from its own manifest. */
 function packageName(): string {
-  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as {
+  const pkg = JSON.parse(readFileSync(join(packageRoot(), "package.json"), "utf8")) as {
     name?: string;
   };
   return pkg.name ?? "";
@@ -200,21 +212,47 @@ export function pluginRow(
       typeof doc?.path === "string" ? doc.path : typeof doc?.type === "string" ? doc.type : "config";
     for (const entry of plugins) {
       if (typeof entry === "string") entries.push({ source, entry });
+      // Object-form entries (`{ package, options }`) name a package the same
+      // way a string does; skipping them read a configured plugin as absent
+      // and masked a second copy behind a first string entry.
+      else if (
+        entry !== null &&
+        typeof entry === "object" &&
+        typeof (entry as { package?: unknown }).package === "string"
+      ) {
+        entries.push({ source, entry: (entry as { package: string }).package });
+      }
     }
   }
   // A package name has no path shape. `C:\...` and `\\server\share` are
   // absolute on Windows and were read as package names there, so a config that
   // listed this checkout by full path reported "this checkout is not listed".
-  const isPackage = (entry: string): boolean => !/^[./~]/.test(entry) && !isAbsolute(entry);
+  const isPackage = (entry: string): boolean =>
+    !/^[./~]/.test(entry) && !isAbsolute(entry) && !entry.startsWith("file:");
   const resolveEntry = (source: string, entry: string): string => {
-    const expanded = entry.startsWith("~") ? join(homedir(), entry.slice(1)) : entry;
+    // A `file://` entry loads through the same import the host uses, so it
+    // names a path, not a package (matrix case: file-url-checkout).
+    let path = entry;
+    if (path.startsWith("file:")) {
+      try {
+        path = fileURLToPath(path);
+      } catch {
+        path = path.slice("file://".length);
+      }
+    }
+    const expanded = path.startsWith("~") ? join(homedir(), path.slice(1)) : path;
     return isAbsolute(expanded) ? expanded : resolve(dirname(source), expanded);
   };
   const rootReal = safeReal(root);
+  // An entry inside the checkout (a file plugin such as `dist/index.js`, or a
+  // subdirectory) loads this same code through a second module URL, so it is
+  // a second copy even though it is not the package root itself.
+  const isCheckoutPath = (resolved: string): boolean =>
+    resolved === rootReal || resolved.startsWith(`${rootReal}${sep}`);
   const matches = entries.filter(({ source, entry }) =>
     isPackage(entry)
       ? entry === pkgName || entry.startsWith(`${pkgName}@`)
-      : safeReal(resolveEntry(source, entry)) === rootReal,
+      : isCheckoutPath(safeReal(resolveEntry(source, entry))),
   );
   const sourcesOf = (packageEntries: boolean): string =>
     [...new Set(matches.filter((match) => isPackage(match.entry) === packageEntries).map((match) => redact(match.source)))].join(", ");
@@ -245,7 +283,21 @@ export function pluginRow(
         published === checkout
           ? `two copies load from ${published}: ${pkgName} and this checkout`
           : `two copies load: ${pkgName} from ${published}, and this checkout from ${checkout}`,
-      remediation: "keep one entry; a package entry and a local directory both load, and only one copy is what you tested",
+      remediation: "keep one entry; a package entry and a local directory both load, and only one copy is what you tested — the ≥1.4.0 runtime double-load guard suppresses a duplicate copy that carries it and mirrors the first copy's refusal, but it cannot bind a pre-guard copy",
+    };
+  }
+  if (matches.length > 1) {
+    // Same-kind duplicates (this checkout twice, the package twice) still
+    // load twice; counting distinct sources alone read them as one copy.
+    const allSources = [...new Set(matches.map((match) => redact(match.source)))].join(", ");
+    return {
+      id: "plugins",
+      status: "warn",
+      detail:
+        checkout.length > 0 && published.length > 0
+          ? `two copies load from ${allSources}: ${pkgName} and this checkout`
+          : `duplicate plugins entries (${matches.length}) name this package from ${allSources}`,
+      remediation: "keep one entry; every matching entry loads, and only one copy is what you tested — the ≥1.4.0 runtime double-load guard suppresses a duplicate copy that carries it and mirrors the first copy's refusal, but it cannot bind a pre-guard copy",
     };
   }
   if (checkout.length > 0) {
@@ -492,6 +544,54 @@ function platform(): Check {
   };
 }
 
+/**
+ * Whether plugin-side PDF text extraction can run. Found on `PATH` by
+ * inspection only — never executed — because the doctor executes nothing it
+ * merely finds; `pdftotext -v` would be the exception and a path answers the
+ * same question. Absent poppler is a warning, not a failure: PDFs still
+ * stage to disk and the model reads them with file tools (the fallback the
+ * extraction was added to make unnecessary, not to replace).
+ */
+export function pdfTextRow(env: NodeJS.ProcessEnv): Check {
+  const extensions =
+    process.platform === "win32"
+      ? (env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";").filter((entry) => entry.length > 0)
+      : [""];
+  let found: string | undefined;
+  for (const dir of (env.PATH ?? "").split(delimiter)) {
+    if (dir.length === 0) found = undefined;
+    else {
+      for (const ext of extensions) {
+        const candidate = join(dir, `pdftotext${ext}`);
+        try {
+          accessSync(candidate, constants.X_OK);
+          if (statSync(candidate).isFile()) {
+            found = candidate;
+            break;
+          }
+        } catch {
+          // Not here; keep walking PATH.
+        }
+      }
+    }
+    if (found !== undefined) break;
+  }
+  if (found !== undefined) {
+    return {
+      id: "pdf-text",
+      status: "ok",
+      detail: `pdftotext at ${redact(found)}: PDF attachments extract plugin-side`,
+    };
+  }
+  return {
+    id: "pdf-text",
+    status: "warn",
+    detail:
+      "pdftotext not found: PDF attachments stage to disk and the model reads them with file tools instead of carrying extracted text",
+    remediation: "install poppler (Windows: `winget install poppler`) and put pdftotext on PATH",
+  };
+}
+
 function containment(env: NodeJS.ProcessEnv): Check {
   const on = (name: string): string => {
     const value = env[name]?.trim();
@@ -571,7 +671,7 @@ async function probeHost(
       status: hasSchemaDrift(facts) ? "warn" : "ok",
       detail: `${facts.serverName ?? "unknown"} ${facts.serverVersion ?? "?"}, schema ${facts.schemaVersion ?? "?"} (${facts.schemaFingerprint ?? "no fingerprint"}), sessionMcp ${facts.grantedCapabilities.includes("sessionMcp") ? "granted" : "withheld"}, durability ${facts.sessionDurability ?? "unknown"}, platform ${facts.platform === null ? "unknown" : `${facts.platform.os}/${facts.platform.family}`}`,
       ...(hasSchemaDrift(facts)
-        ? { remediation: "the CLI is newer than the SDK pin; MUSE_STRICT_HOST=1 refuses this host" }
+        ? { remediation: "the CLI is newer than the SDK pin; drift is advisory, and MUSE_STRICT_HOST=1 refuses only a declared-breaking schema, a missing fingerprint, or a withheld bridge — the ≥1.4.0 runtime double-load guard mirrors that refusal to a duplicate load instead of masking it, but only for copies carrying the guard" }
         : {}),
     });
 
@@ -665,7 +765,7 @@ async function main(): Promise<number> {
     checks: [],
     hooks: null,
   };
-  report.checks.push(versions(), platform(), containment(env));
+  report.checks.push(versions(), platform(), containment(env), pdfTextRow(env));
 
   // Whether `opencode debug config` answered: the one fact the checks cannot
   // carry, because a skipped row is also what a clean config looks like.
@@ -691,7 +791,7 @@ async function main(): Promise<number> {
     const rejected = log.diagnostics
       .filter((diagnostic) => diagnostic.path === "$")
       .map((diagnostic) => diagnostic.source);
-    report.checks.push(pluginRow(run.documents, join(import.meta.dir, ".."), packageName(), rejected));
+    report.checks.push(pluginRow(run.documents, packageRoot(), packageName(), rejected));
     report.checks.push(policyRow(run.documents, log));
   }
 

@@ -7,7 +7,7 @@
  * `showContextNotice` take the smallest surface they need, so the wiring is
  * tested without a terminal.
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,7 +26,10 @@ import {
   type ContextNotice,
 } from "../src/context-notice.js";
 import {
+  captureAllowanceNotice,
+  footerStatusText,
   plugin,
+  resetRememberedAllowance,
   showAllowanceNotice,
   showContextNotice,
   TUI_PLUGIN_ID,
@@ -311,6 +314,106 @@ describe("the context toast (P-49: unachievable loss only)", () => {
       expect(shown[0]?.title).toBe("Muse context");
       cleanup?.();
     } finally {
+      if (previous === undefined) delete process.env.XDG_STATE_HOME;
+      else process.env.XDG_STATE_HOME = previous;
+    }
+  });
+});
+
+describe("the footer status line", () => {
+  afterEach(() => {
+    resetRememberedAllowance();
+  });
+
+  test("blank while everything is ordinary", async () => {
+    resetRememberedAllowance();
+    const env = await stateEnv();
+    expect(footerStatusText(env)).toBe("");
+  });
+
+  test("the contributor lane earns a token, however it is spelled", async () => {
+    resetRememberedAllowance();
+    const env = await stateEnv();
+    for (const value of ["1", "true", "on", " TRUE "]) {
+      expect(footerStatusText({ ...env, MUSE_CONTRIBUTOR_MODE: value })).toBe(
+        "lane:contributor",
+      );
+    }
+    expect(footerStatusText({ ...env, MUSE_CONTRIBUTOR_MODE: "0" })).toBe("");
+    expect(footerStatusText({ ...env, MUSE_CONTRIBUTOR_MODE: "off" })).toBe("");
+  });
+
+  test("a pending allowance notice earns a token", async () => {
+    resetRememberedAllowance();
+    const env = await stateEnv();
+    writeAllowanceNotice(NOTICE, env);
+    expect(footerStatusText(env)).toBe("allowance 94%");
+  });
+
+  test("the allowance token survives the toast clearing the notice file", async () => {
+    resetRememberedAllowance();
+    const env = await stateEnv();
+    writeAllowanceNotice(NOTICE, env);
+    // setup captures the notice before the toast removes the file...
+    captureAllowanceNotice(env);
+    const { context } = surface();
+    expect(showAllowanceNotice(context, env)).toBe(true);
+    expect(readAllowanceNotice(env)).toBeNull();
+    // ...and the footer still names the wall.
+    expect(footerStatusText(env)).toBe("allowance 94%");
+  });
+
+  test("an expired allowance notice earns no token", async () => {
+    resetRememberedAllowance();
+    const env = await stateEnv();
+    writeAllowanceNotice({ ...NOTICE, resetsAtMs: Date.now() - 60_000 }, env);
+    captureAllowanceNotice(env);
+    expect(footerStatusText(env)).toBe("");
+  });
+
+  test("lane and allowance tokens combine", async () => {
+    resetRememberedAllowance();
+    const env = await stateEnv();
+    writeAllowanceNotice(NOTICE, env);
+    captureAllowanceNotice(env);
+    expect(footerStatusText({ ...env, MUSE_CONTRIBUTOR_MODE: "1" })).toBe(
+      "lane:contributor · allowance 94%",
+    );
+  });
+});
+
+describe("double load (runtime detection)", () => {
+  test("a second setup is suppressed while the first is active; cleanup frees the claim", async () => {
+    const env = await stateEnv();
+    writeAllowanceNotice(NOTICE, env);
+    const { context, shown } = surface();
+    const previous = process.env.XDG_STATE_HOME;
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    const setup = () => plugin.setup(context as Parameters<typeof plugin.setup>[0]);
+    try {
+      const first = await setup();
+      expect(shown).toHaveLength(1);
+      // A fresh notice lands. A duplicate load must neither consume nor
+      // show it: suppression is total, not a second poller in disguise.
+      writeAllowanceNotice({ ...NOTICE, usedPercent: 95 }, env);
+      const second = await setup();
+      expect(shown).toHaveLength(1);
+      expect(readAllowanceNotice(env)).not.toBeNull();
+      expect(warn.mock.calls.flat().join(" ")).toContain("duplicate TUI plugin load suppressed");
+      // The duplicate's no-op cleanup must not release the primary claim.
+      second?.();
+      const third = await setup();
+      expect(shown).toHaveLength(1);
+      third?.();
+      // Once the primary cleans up, the next setup claims again and the
+      // pending notice is finally shown — exactly once.
+      first?.();
+      const fourth = await setup();
+      expect(shown).toHaveLength(2);
+      fourth?.();
+    } finally {
+      warn.mockRestore();
       if (previous === undefined) delete process.env.XDG_STATE_HOME;
       else process.env.XDG_STATE_HOME = previous;
     }

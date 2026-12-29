@@ -81,18 +81,20 @@ export function schemaDriftWarning(facts: HostFacts): string {
 /**
  * Why `MUSE_STRICT_HOST=1` refuses this host, or null when it may start.
  *
- * Strict fails closed: no handshake, no served fingerprint, any drift tier, or
- * a denied bridge all refuse. A host that serves no schema is *unknown*, not
- * compatible, so it refuses too rather than passing on an absent check.
+ * Strict is graded, following the SDK's own reading: an unrecognised
+ * fingerprint is a warning, never an error, and every routine CLI upgrade
+ * would otherwise become an outage. Only the declared-breaking tier refuses
+ * on schema grounds. The unknowns still fail closed: no handshake, no served
+ * fingerprint, or a denied bridge all refuse — a host that serves no schema
+ * is *unknown*, not compatible, so it refuses too rather than passing on an
+ * absent check.
  */
 export function strictHostRefusal(facts: HostFacts | undefined): string | null {
   if (facts === undefined) return "the Muse host did not complete its handshake";
   if (facts.schemaFingerprint === null) return "the host served no schema fingerprint to pin";
   const warning = facts.fingerprintWarning;
-  if (warning !== null) {
-    return warning.tier === "declaredBreaking"
-      ? `the host declares a breaking schema change (${warning.served})`
-      : `the host schema differs from the pin (${warning.served})`;
+  if (warning !== null && warning.tier === "declaredBreaking") {
+    return `the host declares a breaking schema change (${warning.served})`;
   }
   if (!sessionMcpGranted(facts)) return "the host did not grant sessionMcp";
   return null;

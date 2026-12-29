@@ -10,13 +10,22 @@ const require = createRequire(import.meta.url);
  * host-facing client info defaulted to `0.1.0`. A version an operator uses to
  * debug a handshake has to be the version on disk, so both now read this.
  *
- * `package.json` sits at the package root, which is `..` from `src/` and from
- * `dist/`, so the same relative require works before and after `tsc`.
+ * `package.json` sits at the package root: `..` from `src/` and from the
+ * main build's `dist/`. The doctor build (`tsconfig.doctor.json`, rootDir at
+ * the repo root) emits this file to `dist/src/` instead, one level deeper,
+ * so the fall-back candidate covers that layout too.
  *
  * The host's own version is a different fact and comes from
  * `HostFacts.serverVersion`, which is the `serverInfo` the host reports.
  */
 export function packageVersion(): string {
-  const manifest = require("../package.json") as { version?: unknown };
-  return typeof manifest.version === "string" ? manifest.version : "0.0.0";
+  for (const candidate of ["../package.json", "../../package.json"]) {
+    try {
+      const manifest = require(candidate) as { version?: unknown };
+      if (typeof manifest.version === "string") return manifest.version;
+    } catch {
+      // Not this layout; try the next candidate.
+    }
+  }
+  return "0.0.0";
 }

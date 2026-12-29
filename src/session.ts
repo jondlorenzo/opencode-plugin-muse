@@ -16,6 +16,7 @@ import type {
   SteerTurnInput,
 } from "./contract/index.js";
 import { HarnessError, nativeRef } from "./contract/index.js";
+import { decodeBase64Data, MAX_VIDEO_BYTES } from "./attachments.js";
 import { MspError } from "@muse-code/sdk";
 import { isProvenUnsentSteerError, ProvenUnsentSteerError } from "./msp-error-decision.js";
 import type { HostDeathReason, MuseNotification, NotificationSink } from "./host.js";
@@ -295,13 +296,77 @@ function textContent(text: string): ReadonlyArray<HarnessContentBlock> {
 }
 
 /** Convert contract content blocks into MSP turn input parts. */
-function toTurnInputParts(message: HarnessUserMessage): Array<Record<string, unknown>> {
+// 64 KiB chunks: the size the media/upload spike proved against the live host.
+const UPLOAD_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Upload one video to the session in chunked `media/upload` calls and return
+ * its upload id. Every chunk carries its own minted command id and the params
+ * echo the client-minted upload id; a receipt naming any other upload proves
+ * nothing about this one, so it fails the turn instead of attaching a stranger.
+ */
+export async function uploadVideoAttachment(
+  connection: SessionConnection,
+  sessionId: string,
+  mediaType: string,
+  data: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const request = connection.request;
+  if (request === undefined) {
+    throw new HarnessError({
+      code: "unsupported",
+      adapterId: ADAPTER_ID,
+      retryable: true,
+      message: "The host connection cannot upload video attachments (media/upload)",
+    });
+  }
+  const bytes = decodeBase64Data(data, MAX_VIDEO_BYTES);
+  if (bytes === undefined || bytes.length === 0) {
+    throw new HarnessError({
+      code: "invalid_input",
+      adapterId: ADAPTER_ID,
+      message: "Video attachment does not decode within the size limit",
+    });
+  }
+  const uploadId = connection.mintCommandId();
+  const chunkCount = Math.ceil(bytes.length / UPLOAD_CHUNK_BYTES);
+  for (let index = 0; index < chunkCount; index++) {
+    if (signal?.aborted) throw new Error("Video upload aborted");
+    const receipt = await request.call(connection, "media/upload", {
+      chunkBase64: Buffer.from(bytes.subarray(index * UPLOAD_CHUNK_BYTES, (index + 1) * UPLOAD_CHUNK_BYTES)).toString("base64"),
+      chunkCount,
+      chunkIndex: index,
+      commandId: connection.mintCommandId(),
+      mediaType,
+      sessionId,
+      totalBytes: bytes.length,
+      uploadId,
+    });
+    if (receipt?.uploadId !== uploadId) {
+      throw new Error(`media/upload receipt did not confirm upload ${uploadId}`);
+    }
+  }
+  return uploadId;
+}
+
+async function toTurnInputParts(
+  connection: SessionConnection,
+  sessionId: string,
+  message: HarnessUserMessage,
+  signal?: AbortSignal,
+): Promise<Array<Record<string, unknown>>> {
   const parts: Array<Record<string, unknown>> = [];
   for (const block of message.content) {
     if (block.type === "text") {
       parts.push({ type: "text", text: block.text });
     } else if (block.type === "image") {
       parts.push({ type: "image", mediaType: block.mediaType, base64Data: block.data });
+    } else if (block.type === "file" && (block.mediaType === "video/mp4" || block.mediaType === "video/quicktime")) {
+      // Videos ride the contract's file block as raw base64; the upload and
+      // its receipt stay inside this adapter, so only the video part crosses.
+      const uploadId = await uploadVideoAttachment(connection, sessionId, block.mediaType, block.data, signal);
+      parts.push({ type: "video", mediaType: block.mediaType, uploadId });
     } else if (block.type === "file") {
       // MSP has no file part; a file mention travels as text.
       parts.push({ type: "text", text: `@${block.name ?? "file"}` });
@@ -844,6 +909,21 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       terminal: false,
     };
     this.turns.set(input.turnId, reservation);
+    // Building the parts may upload a video attachment. That happens before
+    // anything is sent, so a failure retires the reservation exactly like a
+    // refused start below: no phantom turn, no mapping, nothing admitted.
+    let inputParts: Array<Record<string, unknown>>;
+    try {
+      inputParts = await toTurnInputParts(this.host.connection, this.nativeId, input.message, input.signal);
+    } catch (error) {
+      this.pendingStarts.delete(commandId);
+      if (this.hostToNative.get(input.turnId) === commandId) this.hostToNative.delete(input.turnId);
+      if (this.nativeToHost.get(commandId) === input.turnId) this.nativeToHost.delete(commandId);
+      this.assumedTurnIds.delete(commandId);
+      const started = this.turns.get(input.turnId);
+      if (started !== undefined && !started.terminal) this.turns.delete(input.turnId);
+      throw error;
+    }
     const params: Record<string, unknown> = {
       sessionId: this.nativeId,
       ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
@@ -851,7 +931,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       // second turn on a stale host: `queue` would do exactly that. `steer`
       // folds the text into the still-live turn instead.
       ...(input.afterProvenUnsentSteer ? { ifBusy: "steer" } : {}),
-      input: toTurnInputParts(input.message),
+      input: inputParts,
     };
     let result: Record<string, unknown>;
     try {
@@ -1223,6 +1303,9 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     // can classify; it does not license a replay, because a timed-out steer
     // may already carry the input.
     const commandId = this.host.connection.mintCommandId();
+    // A video upload runs before the command is sent, so its failure proves
+    // the steer unsent and propagates unchanged: the caller fails closed.
+    const inputParts = await toTurnInputParts(this.host.connection, this.nativeId, input.message, signal);
     try {
       await bounded(
         this.host.connection.command(
@@ -1231,7 +1314,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
             sessionId: this.nativeId,
             expectedTurnId: nativeTurnId,
             ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
-            input: toTurnInputParts(input.message),
+            input: inputParts,
           },
           { commandId },
         ),
