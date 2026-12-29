@@ -16,6 +16,30 @@ export interface ImageAttachment {
   readonly data: string;
 }
 
+export interface VideoAttachment {
+  readonly mediaType: string;
+  readonly data: string;
+}
+
+/** Largest video forwarded to Muse, in decoded bytes. Above this the stub stands. */
+export const MAX_VIDEO_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Decoded bytes of inline file data (raw base64 or a base64 data URL), or
+ * undefined when the data is not inline base64 or exceeds `maxBytes`. A URL
+ * or an id is not base64; refuse anything outside the alphabet rather than
+ * decoding garbage into a file.
+ */
+export function decodeBase64Data(data: unknown, maxBytes: number): Uint8Array | undefined {
+  if (data instanceof Uint8Array) return data.length <= maxBytes ? data : undefined;
+  if (typeof data !== "string") return undefined;
+  const match = /^data:[^;,]+(?:;[^,]*)?;base64,(.+)$/is.exec(data.trim());
+  const base64 = match ? match[1] : data.trim();
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(base64)) return undefined;
+  if (base64ByteLength(base64) > maxBytes) return undefined;
+  return Buffer.from(base64, "base64");
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -43,6 +67,28 @@ export function filePartToImage(part: LanguageModelV3FilePart): ImageAttachment 
     const match = /^data:([^;,]+)?(?:;[^,]*)?;base64,(.+)$/is.exec(part.data.trim());
     if (match) return { mediaType: match[1] || part.mediaType, data: match[2] };
     return { mediaType: part.mediaType, data: part.data };
+  }
+  return undefined;
+}
+
+/**
+ * Convert a `file` part to a Muse video; only the two media types the
+ * upload protocol accepts are forwardable, and only up to the size cap.
+ * Anything else returns undefined and the caller keeps the omission stub.
+ */
+export function filePartToVideo(part: LanguageModelV3FilePart): VideoAttachment | undefined {
+  if (part.mediaType !== "video/mp4" && part.mediaType !== "video/quicktime") return undefined;
+  if (part.data instanceof Uint8Array) {
+    if (part.data.length > MAX_VIDEO_BYTES) return undefined;
+    return { mediaType: part.mediaType, data: Buffer.from(part.data).toString("base64") };
+  }
+  if (typeof part.data === "string") {
+    const match = /^data:([^;,]+)?(?:;[^,]*)?;base64,(.+)$/is.exec(part.data.trim());
+    const data = match ? match[2] : part.data;
+    const mediaType = match?.[1] || part.mediaType;
+    if (mediaType !== "video/mp4" && mediaType !== "video/quicktime") return undefined;
+    if (base64ByteLength(data) > MAX_VIDEO_BYTES) return undefined;
+    return { mediaType, data };
   }
   return undefined;
 }

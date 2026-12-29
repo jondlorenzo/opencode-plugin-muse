@@ -1,5 +1,9 @@
-import type { LanguageModelV3Prompt, LanguageModelV3ToolResultOutput } from "@ai-sdk/provider";
-import { omissionStub, toolResultContentParts, unsupportedFileNotice } from "./attachments.js";
+import type {
+  LanguageModelV3FilePart,
+  LanguageModelV3Prompt,
+  LanguageModelV3ToolResultOutput,
+} from "@ai-sdk/provider";
+import { filePartToVideo, omissionStub, toolResultContentParts, unsupportedFileNotice } from "./attachments.js";
 import {
   DATA_REMINDER,
   TOOL_CALL_CLOSE,
@@ -50,6 +54,13 @@ export interface RenderOptions {
    * tool never produced.
    */
   readonly unknownToolResultIds?: ReadonlySet<string>;
+  /**
+   * Replacement text for a file part the caller can stage (e.g. a PDF written
+   * into the workspace), or undefined to keep the omission stub. Lets a
+   * rebuilt session re-stage an attachment whose bytes the prompt still
+   * carries instead of telling the model to ask for it again.
+   */
+  readonly stageFile?: (part: LanguageModelV3FilePart) => string | undefined;
 }
 
 const DEFAULT_MAX_TOOL_RESULT_CHARS = 8_000;
@@ -229,13 +240,20 @@ export interface TranscriptRender {
 }
 
 /** Text for a user message, naming any attachment Muse cannot forward. */
-function userContentText(content: unknown): string {
+function userContentText(
+  content: unknown,
+  stageFile?: (part: LanguageModelV3FilePart) => string | undefined,
+): string {
   const text = textOfContent(content);
   if (!Array.isArray(content)) return text;
   const notices: string[] = [];
   for (const part of content) {
     if (!isRecord(part) || part.type !== "file") continue;
-    const notice = unsupportedFileNotice(part);
+    // A forwardable video is sent as an attachment beside this text (like an
+    // image), so naming it omitted here would contradict the turn itself.
+    if (filePartToVideo(part as unknown as LanguageModelV3FilePart)) continue;
+    const notice =
+      stageFile?.(part as unknown as LanguageModelV3FilePart) ?? unsupportedFileNotice(part);
     if (notice !== undefined) notices.push(notice);
   }
   return [text, ...notices].filter((part) => part.length > 0).join("\n\n");
@@ -540,6 +558,7 @@ function buildTurns(
   prompt: LanguageModelV3Prompt,
   maxBody: number,
   unknownToolResultIds?: ReadonlySet<string>,
+  stageFile?: (part: LanguageModelV3FilePart) => string | undefined,
 ): { turns: PlanTurn[]; headTurn: number } {
   const turns: PendingTurn[] = [];
   let units: PendingUnit[] = [];
@@ -608,7 +627,7 @@ function buildTurns(
   for (const message of prompt) {
     if (message.role === "user") {
       flush();
-      const text = userContentText(message.content);
+      const text = userContentText(message.content, stageFile);
       if (text.length > 0) {
         if (headTurn < 0) headTurn = turns.length;
         units.push(textUnit(text));
@@ -686,7 +705,7 @@ function kindOf(blockMarkers: number, gapMarkers: number): TruncationKind {
 function renderWithPlan(prompt: LanguageModelV3Prompt, options: RenderOptions): TranscriptRender {
   const maxBody = Math.max(0, options.maxToolResultChars ?? DEFAULT_MAX_TOOL_RESULT_CHARS);
   const budget = Math.max(0, options.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS);
-  const { turns, headTurn } = buildTurns(prompt, maxBody, options.unknownToolResultIds);
+  const { turns, headTurn } = buildTurns(prompt, maxBody, options.unknownToolResultIds, options.stageFile);
   if (turns.length === 0) return EMPTY_RENDER;
   const plan = planRender({
     turns,

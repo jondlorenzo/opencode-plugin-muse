@@ -1,6 +1,7 @@
 import type {
   LanguageModelV3,
   LanguageModelV3CallOptions,
+  LanguageModelV3FilePart,
   LanguageModelV3FunctionTool,
   LanguageModelV3Prompt,
   LanguageModelV3StreamPart,
@@ -31,6 +32,7 @@ import type { LiveSession, MuseSessionRegistry, ToolDefinition } from "./session
 import { toAIUsage } from "./session-registry.js";
 import {
   allImages,
+  allVideos,
   pendingUserTurns,
   toolResultsByCallId,
   trailingInstruction,
@@ -44,6 +46,8 @@ import {
   type TranscriptRender,
 } from "./transcript.js";
 import { appendUsage } from "./usage-ledger.js";
+import { prewarmPdfAttachments, stagePdfAttachment } from "./pdf-staging.js";
+import { cachedAudioNotice, prewarmAudioAttachments } from "./audio-transcription.js";
 
 export const PROVIDER_ID = "muse";
 
@@ -405,6 +409,33 @@ export class MuseLanguageModel implements LanguageModelV3 {
     if (nativeCheckpoint && checkpointIndex >= 0) baseline = checkpointIndex + 1;
     let fresh = options.prompt.slice(baseline);
 
+    // Audio transcription is async and renders are synchronous, so prewarm
+    // the content-hash cache once, before any render below reads it. Every
+    // audio part in the prompt, not just the fresh slice: a reseed renders
+    // the whole history and must read the same transcript text.
+    const audioParts: LanguageModelV3FilePart[] = [];
+    const pdfParts: LanguageModelV3FilePart[] = [];
+    for (const message of options.prompt) {
+      if (message.role !== "user" || !Array.isArray(message.content)) continue;
+      for (const part of message.content) {
+        if (part.type !== "file") continue;
+        if (part.mediaType.startsWith("audio/")) audioParts.push(part);
+        else if (part.mediaType === "application/pdf") pdfParts.push(part);
+      }
+    }
+    if (audioParts.length > 0) {
+      await prewarmAudioAttachments(audioParts, { signal: options.abortSignal });
+    }
+    // PDF extraction is the same shape: async spawn, synchronous renders read
+    // the cache; a miss keeps the staged-path pointer.
+    if (pdfParts.length > 0) {
+      await prewarmPdfAttachments(pdfParts, { signal: options.abortSignal, workspace: directory });
+    }
+    // One staging hook for every render: PDFs stage to disk, audio reads its
+    // prewarmed transcript, anything else falls through to the omission stub.
+    const stageFile = (part: LanguageModelV3FilePart): string | undefined =>
+      stagePdfAttachment(part, directory) ?? cachedAudioNotice(part);
+
     // A mid-session native rewrite is only safe to heal at a new user turn: a
     // tool-loop continuation may finish on Muse's summary, but the next user
     // message must start from opencode's whole transcript.
@@ -439,6 +470,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
       const probe = this.render(renderPrompt, {
         previous: live.renderMemory,
         unknownToolResultIds: unknownResultIds,
+        stageFile,
       });
       return { identity: seedIdentityFor(probe.text), chars: probe.text.length };
     };
@@ -499,7 +531,9 @@ export class MuseLanguageModel implements LanguageModelV3 {
     // synthetic user message right before the real turn, and a delta that
     // sends only the last message drops it — the native session then stays
     // in the old mode no matter what the prompt says.
-    const turn = pendingUserTurns(fresh) ?? trailingInstruction(fresh);
+    const turn =
+      pendingUserTurns(fresh, { stageFile }) ??
+      trailingInstruction(fresh);
     if (turn) {
       imageCount = turn.images.length;
       imageBytes = turn.images.reduce((sum, image) => sum + base64ByteLength(image.data), 0);
@@ -544,6 +578,13 @@ export class MuseLanguageModel implements LanguageModelV3 {
                     type: "image" as const,
                     mediaType: image.mediaType,
                     data: image.data,
+                  })),
+                  // Raw base64 rides the file block; the adapter uploads it
+                  // (media/upload) and swaps in the video part before sending.
+                  ...turn.videos.map((video) => ({
+                    type: "file" as const,
+                    mediaType: video.mediaType,
+                    data: video.data,
                   })),
                 ],
               },
@@ -593,6 +634,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
           ? this.render(renderPrompt, {
               previous: live.renderMemory,
               unknownToolResultIds: unknownResultIds,
+              stageFile,
             })
           : EMPTY_RENDER;
         // Hash equality decides `same` here, where the body exists. If this
@@ -669,6 +711,13 @@ export class MuseLanguageModel implements LanguageModelV3 {
                   type: "image" as const,
                   mediaType: image.mediaType,
                   data: image.data,
+                })),
+                // Same file-block ride as the steer path; a full seed sends
+                // every video in the prompt, a delta only the fresh ones.
+                ...(seedFull ? allVideos(options.prompt) : turn.videos).map((video) => ({
+                  type: "file" as const,
+                  mediaType: video.mediaType,
+                  data: video.data,
                 })),
               ],
             },

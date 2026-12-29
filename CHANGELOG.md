@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+
+- Video attachments (mp4 and mov, up to 64 MiB) are uploaded to the Muse
+  host in chunks and handed to the turn; larger or other file types keep the
+  existing omission stub.
+- Audio attachments (up to 64 MiB) are transcribed by the signed-in CLI's
+  `voice transcribe` under a 120 s deadline, and the transcript rides the
+  turn as text — only with `MUSE_AUDIO_TRANSCRIBE=1`. Transcription stays
+  opt-in (`1`, `true`, or `on`): attaching a clip is not consent to spend a
+  subprocess, and without the opt-in no subprocess runs and the turn names
+  the clip with the opt-in instructions instead. Transcription runs off the
+  event loop as a subprocess with contributor mode forced off; results are
+  cached by content hash so every render of a prompt says the same thing.
+- PDFs (up to 64 MiB) still stage read-only into
+  `.opencode-muse-uploads/` with the path named in the turn, and when
+  poppler's `pdftotext` is on PATH the extracted text (bounded, with an
+  explicit truncation note past the cap) rides the turn too. Without
+  poppler the staged-path notice stands unchanged. `bun run doctor` gains
+  a `pdf-text` row that locates the binary by PATH inspection only.
+- The doctor ships in the package: `opencode-plugin-muse-doctor` (usable
+  via `npx --package=@jonathand34/opencode-plugin-muse -- opencode-plugin-muse-doctor`)
+  runs the compiled doctor under bun and says so plainly when bun is absent.
+- The TUI footer carries one short token for state opencode does not show:
+  `lane:contributor` while contributor routing is on, and `allowance NN%`
+  while an allowance warning is pending.
+
+### Changed
+
+- The `@muse-code/sdk` pin moves from 1.4.28 to `^1.5.5`; the tested pair is
+  now opencode 2.6.7 with Muse CLI 1.5.5.
+
+### Fixed
+
+- Rendered prompts are deterministic around async attachment preparation:
+  audio transcription and PDF extraction prewarm before the turn starts,
+  so transcript rendering never depends on subprocess timing.
+- A double plugin load no longer masks the first copy's refusal: a runtime
+  guard claims activation process-wide, a duplicate load waits for and
+  mirrors the first copy's outcome — active suppresses the second
+  registration, a refusal is mirrored (re-thrown) instead of starting
+  unguarded, briefly (2 s) so a genuine retry may claim. The guard binds
+  only copies that carry it (≥1.4.0); a pre-guard copy cannot be suppressed
+  from outside, so the doctor's duplicate-entry warning remains the
+  config-level half of the defence.
+
 ## 1.3.3
 
 ### Fixed

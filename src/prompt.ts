@@ -1,9 +1,11 @@
-import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
+import type { LanguageModelV3FilePart, LanguageModelV3Prompt } from "@ai-sdk/provider";
 import {
   filePartToImage,
+  filePartToVideo,
   toolResultImages,
   unsupportedFileNotice,
   type ImageAttachment,
+  type VideoAttachment,
 } from "./attachments.js";
 import { textOfContent } from "./shared.js";
 import { renderTranscript } from "./transcript.js";
@@ -17,7 +19,7 @@ import { renderTranscript } from "./transcript.js";
  * answer the calls Muse parked on.
  */
 
-export type { ImageAttachment } from "./attachments.js";
+export type { ImageAttachment, VideoAttachment } from "./attachments.js";
 
 export interface ToolResult {
   readonly toolCallId: string;
@@ -28,11 +30,22 @@ export interface ToolResult {
 export interface UserTurn {
   readonly text: string;
   readonly images: ReadonlyArray<ImageAttachment>;
+  readonly videos: ReadonlyArray<VideoAttachment>;
 }
 
-/** One user message as a turn: its text, attachment notices, and images. */
-function userTurnOf(message: Extract<LanguageModelV3Prompt[number], { role: "user" }>): UserTurn {
+/** How a turn treats a non-image file part it cannot forward as bytes. */
+export interface PromptStaging {
+  /** Replacement text for a part the stager accepts (e.g. a staged PDF), or undefined for the stub. */
+  readonly stageFile?: (part: LanguageModelV3FilePart) => string | undefined;
+}
+
+/** One user message as a turn: its text, attachment notices, images, and videos. */
+function userTurnOf(
+  message: Extract<LanguageModelV3Prompt[number], { role: "user" }>,
+  staging?: PromptStaging,
+): UserTurn {
   const images: ImageAttachment[] = [];
+  const videos: VideoAttachment[] = [];
   const notices: string[] = [];
   for (const part of message.content) {
     if (part.type !== "file") continue;
@@ -41,19 +54,24 @@ function userTurnOf(message: Extract<LanguageModelV3Prompt[number], { role: "use
       images.push(image);
       continue;
     }
-    const notice = unsupportedFileNotice(part);
+    const video = filePartToVideo(part);
+    if (video) {
+      videos.push(video);
+      continue;
+    }
+    const notice = staging?.stageFile?.(part) ?? unsupportedFileNotice(part);
     if (notice !== undefined) notices.push(notice);
   }
   const text = [textOfContent(message.content), ...notices].filter((part) => part.length > 0).join("\n\n");
-  return { text, images };
+  return { text, images, videos };
 }
 
 /** The last user message in the prompt, with its text and image attachments. */
-export function latestUserTurn(prompt: LanguageModelV3Prompt): UserTurn | undefined {
+export function latestUserTurn(prompt: LanguageModelV3Prompt, staging?: PromptStaging): UserTurn | undefined {
   for (let index = prompt.length - 1; index >= 0; index -= 1) {
     const message = prompt[index];
     if (!message || message.role !== "user") continue;
-    return userTurnOf(message);
+    return userTurnOf(message, staging);
   }
   return undefined;
 }
@@ -68,18 +86,20 @@ export function latestUserTurn(prompt: LanguageModelV3Prompt): UserTurn | undefi
  * mode changed. The slice passed here is by construction undelivered (its
  * baseline only advances after a step is admitted), so all of it goes.
  */
-export function pendingUserTurns(prompt: LanguageModelV3Prompt): UserTurn | undefined {
+export function pendingUserTurns(prompt: LanguageModelV3Prompt, staging?: PromptStaging): UserTurn | undefined {
   const texts: string[] = [];
   const images: ImageAttachment[] = [];
+  const videos: VideoAttachment[] = [];
   let seen = false;
   for (const message of prompt) {
     if (message.role !== "user") continue;
     seen = true;
-    const turn = userTurnOf(message);
+    const turn = userTurnOf(message, staging);
     if (turn.text.length > 0) texts.push(turn.text);
     images.push(...turn.images);
+    videos.push(...turn.videos);
   }
-  return seen ? { text: texts.join("\n\n"), images } : undefined;
+  return seen ? { text: texts.join("\n\n"), images, videos } : undefined;
 }
 
 /**
@@ -109,7 +129,7 @@ export function trailingInstruction(prompt: LanguageModelV3Prompt): UserTurn | u
   const last = prompt[prompt.length - 1];
   if (last === undefined || last.role !== "assistant") return undefined;
   const text = textOfContent(last.content);
-  return text.length > 0 ? { text, images: [] } : undefined;
+  return text.length > 0 ? { text, images: [], videos: [] } : undefined;
 }
 
 /**
@@ -151,6 +171,20 @@ export function allImages(prompt: LanguageModelV3Prompt): ImageAttachment[] {
  */
 export function fullConversationText(prompt: LanguageModelV3Prompt): string {
   return renderTranscript(prompt);
+}
+
+/** Videos attached to user messages across the whole prompt, in order. */
+export function allVideos(prompt: LanguageModelV3Prompt): VideoAttachment[] {
+  const videos: VideoAttachment[] = [];
+  for (const message of prompt) {
+    if (message.role !== "user" || !Array.isArray(message.content)) continue;
+    for (const part of message.content) {
+      if (part.type !== "file") continue;
+      const video = filePartToVideo(part);
+      if (video) videos.push(video);
+    }
+  }
+  return videos;
 }
 
 /** Tool results carried by `tool` messages (and assistant tool-result parts). */

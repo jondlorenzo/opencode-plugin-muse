@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -14,6 +14,7 @@ import {
   configRow,
   exitCode,
   hooksRow,
+  pdfTextRow,
   PLUGIN_HOOK_LIMITATION,
   pluginRow,
   policyRow,
@@ -68,11 +69,28 @@ describe("doctor --json", () => {
     const report = parse(out);
     const ids = report.checks.map((check) => check.id);
     expect(ids).toContain("versions");
+    expect(ids).toContain("pdf-text");
     expect(ids).toContain("containment");
     expect(ids).toContain("host");
     expect(ids).toContain("ledger");
     expect(report.checks.find((check) => check.id === "host")?.status).toBe("skipped");
     expect(report.hooks?.file).toBeNull();
+  });
+
+  test("the pdf-text row finds pdftotext on PATH and warns without it", () => {
+    if (process.platform === "win32") return; // the fake's exec bit is POSIX
+    const bin = mkdtempSync(join(tmpdir(), "muse-doctor-bin-"));
+    const empty = mkdtempSync(join(tmpdir(), "muse-doctor-empty-"));
+    const fake = join(bin, "pdftotext");
+    writeFileSync(fake, "#!/bin/sh\nexit 0\n");
+    chmodSync(fake, 0o755);
+    const found = pdfTextRow({ PATH: bin });
+    expect(found.status).toBe("ok");
+    expect(found.detail).toContain("pdftotext at");
+    const missing = pdfTextRow({ PATH: empty });
+    expect(missing.status).toBe("warn");
+    expect(missing.detail).toContain("stage to disk");
+    expect(missing.remediation).toContain("poppler");
   });
 
   test("carries the report schema and the package version", () => {
@@ -222,7 +240,7 @@ describe("doctor trust flags", () => {
 
 describe("the plugins row", () => {
   const PKG = "@jonathand34/opencode-plugin-muse";
-  const config = (path: string, plugins: string[]) => ({ type: "document", path, info: { plugins } });
+  const config = (path: string, plugins: unknown[]) => ({ type: "document", path, info: { plugins } });
 
   test("a config that lists only the package warns that this checkout is not listed", () => {
     const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));
@@ -256,6 +274,61 @@ describe("the plugins row", () => {
     );
     expect(row.status).toBe("warn");
     expect(row.detail).toContain("two copies");
+    expect(row.remediation).toContain("runtime double-load guard");
+  });
+
+  test("this checkout listed twice warns about duplicates, not ok", () => {
+    const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));
+    const row = pluginRow([config("/tmp/opencode/opencode.json", [root, root])], root, PKG);
+    expect(row.status).toBe("warn");
+    expect(row.detail).toContain("duplicate");
+    expect(row.remediation).toContain("runtime double-load guard");
+  });
+
+  test("a file entry inside this checkout counts as this package, not ok-next-to-package", () => {
+    const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));
+    const row = pluginRow(
+      [config("/tmp/opencode/opencode.json", [PKG, join(root, "dist", "index.js")])],
+      root,
+      PKG,
+    );
+    expect(row.status).toBe("warn");
+    expect(row.detail).toContain("two copies");
+  });
+
+  test("a file:// entry naming this checkout is ok", () => {
+    const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));
+    const row = pluginRow([config("/tmp/opencode/opencode.json", [`file://${root}`])], root, PKG);
+    expect(row.status).toBe("ok");
+  });
+
+  test("an object-form package entry is recognised, not absent", () => {
+    const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));
+    const row = pluginRow(
+      [config("/tmp/opencode/opencode.json", [{ package: PKG, options: { sessionLog: false } }])],
+      root,
+      PKG,
+    );
+    expect(row.status).toBe("warn");
+    expect(row.detail).toContain("published build");
+    expect(row.detail).not.toContain("will not load");
+  });
+
+  test("an object-form checkout entry alone is ok, and with a package entry warns", () => {
+    const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));
+    const alone = pluginRow(
+      [config("/tmp/opencode/opencode.json", [{ package: root, options: {} }])],
+      root,
+      PKG,
+    );
+    expect(alone.status).toBe("ok");
+    const both = pluginRow(
+      [config("/tmp/opencode/opencode.json", [{ package: PKG }, root])],
+      root,
+      PKG,
+    );
+    expect(both.status).toBe("warn");
+    expect(both.detail).toContain("two copies");
   });
 
   test("no entry at all warns that the plugin will not load", () => {

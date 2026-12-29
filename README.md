@@ -6,13 +6,13 @@ CLI.
 
 [![npm version](https://img.shields.io/npm/v/@jonathand34/opencode-plugin-muse?label=npm)](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/LICENSE)
-![tested pair](https://img.shields.io/badge/tested-opencode%202.4.6%20%C2%B7%20muse%201.4.28-lightgrey)
+![tested pair](https://img.shields.io/badge/tested-opencode%202.6.7%20%C2%B7%20muse%201.5.5-lightgrey)
 
 ## Install
 
 ```bash
 muse login
-opencode plugin add @jonathand34/opencode-plugin-muse@1.3.3
+opencode plugin add @jonathand34/opencode-plugin-muse@1.4.0
 ```
 
 Restart opencode and pick a Muse model:
@@ -24,10 +24,10 @@ opencode run -m muse/muse-ember-1.0 "hello"
 Or pin it in `opencode.jsonc`:
 
 ```jsonc
-{ "plugins": ["@jonathand34/opencode-plugin-muse@1.3.3"] }
+{ "plugins": ["@jonathand34/opencode-plugin-muse@1.4.0"] }
 ```
 
-Needs opencode 2.4.6 and Muse Code CLI 1.4.28 (the tested pair), already
+Needs opencode 2.6.7 and Muse Code CLI 1.5.5 (the tested pair), already
 logged in. If the
 installer fails with `NpmInstallFailedError`, install the package and point a
 plugin file at it:
@@ -58,7 +58,7 @@ is silently approximated.
 | Model catalog | A snapshot taken at startup. A newly entitled model appears after a restart. |
 | Accounts | One signed-in identity per host. Switching means `muse logout`, a fresh login, and an opencode restart. |
 | API key (BYOK) | Not supported. There is no key lane: if Muse's attestation denies a request, the turn fails rather than degrading to a key. |
-| Attachments | Images only. No PDF or text-file surface. |
+| Attachments | Images are forwarded as bytes, and short videos (mp4/mov, ≤64 MiB) are uploaded to the host in chunks. PDFs (≤64 MiB) are staged read-only into `.opencode-muse-uploads/` in the workspace — purged at shutdown — and, when poppler's `pdftotext` is on PATH (the doctor's `pdf-text` row checks), their extracted text rides the turn, bounded, with the staged path still named for figures and scanned pages; without it the turn names the path and the model reads it with file tools. The bytes never enter the transcript. Audio (≤64 MiB) is transcribed by the signed-in CLI's `voice transcribe` under a 120 s deadline and quoted in the turn — only with `MUSE_AUDIO_TRANSCRIBE=1` (off by default; without it no subprocess runs and the turn names the clip with the opt-in instructions instead). Other files are named and skipped. |
 | Offline | None. A turn needs a live host and the vendor. |
 | Windows | Best-effort. The offline suite passes, but the shutdown ladder has no graceful rung and the vendor's sandbox may ask for UAC consent at startup. |
 
@@ -72,7 +72,7 @@ default, so leaving it out changes nothing.
 {
   "plugins": [
     {
-      "package": "@jonathand34/opencode-plugin-muse@1.3.3",
+      "package": "@jonathand34/opencode-plugin-muse@1.4.0",
       "options": { "sessionLog": true }
     }
   ]
@@ -85,6 +85,11 @@ tokens with the log and 10,770 without, and the gap grows with history. A projec
 config entry naming this package replaces the global entry wholesale, so
 `MUSE_HOST_SESSION_LOG=0` is the override a repo file cannot erase. An
 unparseable value is ignored with a warning.
+
+The TUI footer stays blank in a normal session. It carries one short token
+only for state opencode does not show itself: `lane:contributor` while
+contributor routing is on, and `allowance NN%` while an allowance warning is
+pending (absent usage data renders nothing, never `0%`).
 
 ## How it works
 
@@ -166,7 +171,11 @@ project skills can load outside opencode's permissions, and
 `.agents/memory/MEMORY.md` can enter the prompt in an untrusted workspace.
 Repo-supplied hooks are refused at session open unless their hash is recorded
 with `bun run doctor --trust-hooks`; `MUSE_ALLOW_PROJECT_HOOKS=1` accepts one for
-a run. Second, the plugin pins no permission profile and cannot read the posture
+a run. A deny on one tool does not reach the others: measured 2026-12-28, a
+`read` deny on a secret file left the same file readable through `grep`
+(exact contents in the tool output and the reply) and through `shell`, so deny
+every tool that can open the path (`read`, `grep`, `shell`), not just one.
+Second, the plugin pins no permission profile and cannot read the posture
 its own session runs under; no stable MSP method exposes that state to a client.
 
 The measured posture is in [docs/approval.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/approval.md).
@@ -196,7 +205,8 @@ Read at startup, so a change takes effect on the next opencode start.
 | `MUSE_CONTAINMENT` | `warn` | `strict` refuses to start on a critical containment failure; `off` skips the checks |
 | `MUSE_CONTRIBUTOR_MODE` | off | `1`, `true`, or `on` restores Muse's contributor routing |
 | `MUSE_NATIVE_HISTORY` | off | same values; installs native compaction windows |
-| `MUSE_STRICT_HOST` | off | `1` refuses a host whose schema drifted, including a newer CLI |
+| `MUSE_AUDIO_TRANSCRIBE` | off | `1`, `true`, or `on` transcribes audio attachments locally with the signed-in CLI; without it no transcriber subprocess runs |
+| `MUSE_STRICT_HOST` | off | `1` refuses a host whose schema drifted, including a newer CLI. On OpenCode 2.6.7 a pre-1.4.0 second copy could mask that refusal in a double plugin-load race (measured 2026-12-28: the refusal logged, yet 2 of 5 live turns still answered); from 1.4.0 the runtime double-load guard mirrors the first copy's refusal to a duplicate load, but it binds only copies carrying it, so treat strict mode as advisory on mixed or pre-guard loads there |
 | `MUSE_PROBE_PROMPT` | off | `1` probes developer-prompt delivery at startup |
 | `MUSE_CONTEXT_LIMIT` | model field, then 128k | overrides the model's context limit |
 | `MUSE_OUTPUT_LIMIT` | model field, then 8,192 | overrides the model's output limit |
@@ -234,6 +244,10 @@ works when set for opencode.
 - **A denial did nothing.** A policy statement that fails validation is dropped,
   not rejected, so check the log after editing one and prove a deny by its
   effect. `bun run doctor` reports each dropped statement by pointer and action.
+- **Diagnosing an install.** The shipped doctor needs no checkout:
+  `npx --package=@jonathand34/opencode-plugin-muse -- opencode-plugin-muse-doctor`
+  probes the installed CLI and host the same way `bun run doctor` does (bun on
+  PATH is a prerequisite — the bin says so instead of failing silently).
 
 ## Development
 

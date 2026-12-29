@@ -17,14 +17,34 @@ the native-history default are not promised.
 
 | Surface | Version | Role |
 | --- | --- | --- |
-| opencode host | 2.4.6 | live CLI smoke, 2026-12-08 |
-| Muse Code CLI | 1.4.28 | live CLI smoke, 2026-12-08 |
-| `@opencode/plugin` | 2.4.6 | compile pin |
-| `@muse-code/sdk` | 1.4.28 | compile pin |
+| opencode host | 2.6.7 | live CLI smoke, 2026-12-28 |
+| Muse Code CLI | 1.5.5 | live CLI smoke, 2026-12-28 |
+| `@opencode/plugin` | 2.6.7 | compile pin |
+| `@muse-code/sdk` | ^1.5.5 | compile pin |
+| opencode host | 2.4.6 | live CLI smoke, 2026-12-08 (previous pair) |
+| Muse Code CLI | 1.4.28 | live CLI smoke, 2026-12-08 (previous pair) |
 | `/connect` integration entry | 1.1.0 | measured on host 2.4.1, 2026-11-25 |
 
-The plugin compiles against the 2.4.6 plugin package and the 1.4.28 SDK. The
-2026-12-08 live smoke on this pair (standalone `opencode run` against this
+The 2026-12-28 pair (opencode 2.6.7 / Muse CLI 1.5.5) was verified live
+before the 1.4.0 release: `containment-live` passes in full — the
+tool-listing turn returns only bridge tools and the tool-call turn
+completes through the bridge — and a combined attachment smoke returned
+the canaries planted in a PDF, a video, and an audio clip through one
+turn with zero tool calls, exercising PDF text extraction, chunked video
+upload, and audio transcription. On this host, a pre-1.4.0 second copy
+could mask `MUSE_STRICT_HOST`'s refusal in a double plugin-load race
+(measured 2026-12-28: the refusal logged, yet some live turns still
+answered); from 1.4.0 the runtime double-load guard mirrors a first
+copy's refusal to a duplicate load instead of masking it, but the guard
+binds only copies that carry it (≥1.4.0), so treat strict mode as
+advisory on mixed or pre-guard loads there. The documented `MUSE_*`
+surface gains `MUSE_AUDIO_TRANSCRIBE` in 1.4.0: off by default,
+`1`/`true`/`on` enables local `voice transcribe` for audio attachments,
+and no transcriber subprocess runs without it.
+
+For that older pair, the plugin compiled against the 2.4.6 plugin package
+and the 1.4.28 SDK. The
+2026-12-08 live smoke on that pair (standalone `opencode run` against this
 checkout, OpenCode 2.4.6 / Muse CLI 1.4.28) returned an exact nonce on a simple
 turn and completed a bridged `write` plus bridged `shell` call whose file
 landed on disk byte-exact; `bun run doctor` reports the host schema fingerprint
