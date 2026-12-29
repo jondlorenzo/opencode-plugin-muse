@@ -287,6 +287,11 @@ describe("the plugins row", () => {
 
   test("a file entry inside this checkout counts as this package, not ok-next-to-package", () => {
     const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));
+    // The named file must exist: safeReal falls back to the unresolved path
+    // for a missing one, and on macOS the temp root's /var prefix realpaths
+    // to /private/var, so the prefix check would miss.
+    mkdirSync(join(root, "dist"), { recursive: true });
+    writeFileSync(join(root, "dist", "index.js"), "");
     const row = pluginRow(
       [config("/tmp/opencode/opencode.json", [PKG, join(root, "dist", "index.js")])],
       root,
