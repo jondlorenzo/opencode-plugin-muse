@@ -6,13 +6,13 @@ CLI.
 
 [![npm version](https://img.shields.io/npm/v/@jonathand34/opencode-plugin-muse?label=npm)](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/LICENSE)
-![tested pair](https://img.shields.io/badge/tested-opencode%202.6.7%20%C2%B7%20muse%201.5.5-lightgrey)
+![supported versions](https://img.shields.io/badge/supported-opencode%202.x%20%C2%B7%20muse%201.x-lightgrey)
 
 ## Install
 
 ```bash
 muse login
-opencode plugin add @jonathand34/opencode-plugin-muse@1.4.0
+opencode plugin add @jonathand34/opencode-plugin-muse@1.4.1
 ```
 
 Restart opencode and pick a Muse model:
@@ -24,11 +24,14 @@ opencode run -m muse/muse-ember-1.0 "hello"
 Or pin it in `opencode.jsonc`:
 
 ```jsonc
-{ "plugins": ["@jonathand34/opencode-plugin-muse@1.4.0"] }
+{ "plugins": ["@jonathand34/opencode-plugin-muse@1.4.1"] }
 ```
 
-Needs opencode 2.6.7 and Muse Code CLI 1.5.5 (the tested pair), already
-logged in. If the
+Needs opencode 2.x (2.4.4 or newer) and Muse Code CLI 1.x (1.4.14 or
+newer), already logged in. This release was live-tested on opencode 2.6.7 /
+Muse CLI 1.5.5; a newer host in those major lines is checked, not refused —
+the doctor names schema drift, and
+`MUSE_STRICT_HOST=1` refuses only a declared-breaking change. If the
 installer fails with `NpmInstallFailedError`, install the package and point a
 plugin file at it:
 
@@ -72,7 +75,7 @@ default, so leaving it out changes nothing.
 {
   "plugins": [
     {
-      "package": "@jonathand34/opencode-plugin-muse@1.4.0",
+      "package": "@jonathand34/opencode-plugin-muse@1.4.1",
       "options": { "sessionLog": true }
     }
   ]

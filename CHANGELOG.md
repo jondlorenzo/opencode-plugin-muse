@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.1
+
+### Changed
+
+- Supported versions are stated by most-recent major version, floored
+  where the cumulative 50% mark falls within that major — opencode
+  ≥ 2.4.4 and < 3.0.0 (50% of 2.x GitHub binary-release downloads),
+  Muse Code CLI ≥ 1.4.14 and < 2.0.0 (no per-version usage counts are
+  published, so the mark is cumulative days-as-latest; see
+  `docs/compatibility.md`) — instead of the single tested pair. The
+  2.6.7 / 1.5.5 pair remains the latest fully verified pair, and the
+  range floors and interior points were live-checked across both
+  surfaces on 2026-12-29. Runtime behavior is unchanged: drift outside
+  the tested pair was already advisory, and strict mode already refuses
+  only a declared-breaking schema, a missing fingerprint, or a withheld
+  bridge.
+
 ## 1.4.0
 
 ### Added

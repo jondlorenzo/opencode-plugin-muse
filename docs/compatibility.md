@@ -25,6 +25,52 @@ the native-history default are not promised.
 | Muse Code CLI | 1.4.28 | live CLI smoke, 2026-12-08 (previous pair) |
 | `/connect` integration entry | 1.1.0 | measured on host 2.4.1, 2026-11-25 |
 
+## Supported range
+
+The table above is the live-verified evidence, not an allowlist. This build
+supports the most-recent major version line on each surface, from the
+version where the cumulative 50% mark falls on that line:
+
+| Surface | Supported | Latest live-verified |
+| --- | --- | --- |
+| opencode host | ≥ 2.4.4, < 3.0.0 (major 2.x) | 2.7.0 (2026-12-29) |
+| Muse Code CLI | ≥ 1.4.14, < 2.0.0 (major 1.x) | 1.5.5 (2026-12-28) |
+
+The floors come from a cumulative analysis scoped to each most-recent
+major, snapshotted 2026-12-29. For opencode, GitHub binary-release
+downloads across 2.x (2.2.0–2.7.0, 3,173,307 downloads — the first 2.x
+line published with binary releases) reach 50% at 2.4.4 ascending, and
+versions ≥ 2.4.4 cover 52.5% of those downloads. Muse publishes no
+per-version usage counts, so its floor uses cumulative days spent as the
+latest SDK 1.x release: the 50% mark falls at 1.4.14 (52.1% ascending),
+and the newest 11 of 22 stable releases, 1.4.14 onward, are the top half
+by count. Versions below the floors ran earlier builds and are not claimed
+for this build. The compile pins (`@opencode/plugin` 2.6.7,
+`@muse-code/sdk` `^1.5.5`) and the live-verified pairs above are unchanged:
+the previous pair, opencode 2.4.6 with Muse CLI 1.4.28, completed bridged
+`write` and `shell` turns byte-exact on 2026-12-08 (below).
+
+Range proof (2026-12-29): standalone `opencode run` pairs on this build
+completed an exact-nonce turn and a bridged shell-tool turn at both floors
+together (opencode 2.4.4 × Muse 1.4.14), at each floor against the tested
+counterpart (2.4.4 × 1.5.5; 2.6.7 × 1.4.14), at interior points (2.5.1 ×
+1.5.5; 2.6.7 × 1.4.28), and above the tested host (2.7.0 × 1.5.5). A harness
+probe against Muse 1.4.14 reported additive drift with `sessionMcp` granted
+and no strict refusal, and a `MUSE_STRICT_HOST=1` run on 1.4.14 answered its
+nonce turn; against Muse 1.4.28 the probe reported declared-breaking drift
+and strict mode refused, as designed. Pairs just below the floors (opencode
+2.4.3 and 2.4.1 × 1.5.5; Muse 1.4.13) also completed their turns — the floors
+are support policy, not a wire break — but remain unclaimed for this build.
+
+Newer than tested is drift, not refusal. The default posture admits a
+drifted host with an advisory; the doctor's Muse row names the drift; and
+`MUSE_STRICT_HOST=1` refuses only a declared-breaking schema tier, a missing
+fingerprint, or a withheld `sessionMcp` bridge (`src/host-facts.ts`). The
+upper bound is the next major version on each surface: support moves to a
+new major only after that line is live-verified, and inside a major the
+fingerprint gate, not a version comparison, is what fails closed on a
+breaking host upgrade.
+
 The 2026-12-28 pair (opencode 2.6.7 / Muse CLI 1.5.5) was verified live
 before the 1.4.0 release: `containment-live` passes in full — the
 tool-listing turn returns only bridge tools and the tool-call turn

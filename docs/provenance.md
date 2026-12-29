@@ -171,6 +171,20 @@ tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
 hash. Staging `1.4.0` from tag `v1.4.0` with that hash; public once the owner
 approves the stage.
 
+Prepared 1.4.1 (documentation-only over 1.4.0: the supported-version range
+statement — opencode ≥2.4.4 and <3.0.0, Muse CLI ≥1.4.14 and <2.0.0 — in
+README, `docs/compatibility.md`, and the changelog; no source, `dist/`,
+dependency, or lockfile-content change beyond the version field):
+
+```text
+4950646f6b155f9105d5b971ce00634cbb04c860f9f71bd2354fb10add7225f8
+```
+
+220 files, built from the committed lockfile with node 24.22.1, npm 11.19.1, and
+tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
+hash. Staging `1.4.1` from tag `v1.4.1` with that hash; public once the owner
+approves the stage.
+
 Historical tree (base + patches 1-5) at `bcfabcb`, earlier record:
 
 ```text
