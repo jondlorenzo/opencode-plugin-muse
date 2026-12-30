@@ -273,7 +273,6 @@ export class LiveSession {
   private compactions: string[] = [];
   private renderMemoryValue: RenderMemory | undefined;
   private seedHashValue: string | null = null;
-  private counter = 0;
   private parkTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   private stepUsage: Usage = {};
@@ -657,10 +656,6 @@ export class LiveSession {
     if (this.model === model) return;
     await this.muse.setModel(model);
     this.model = model;
-  }
-
-  get toolCounter(): number {
-    return ++this.counter;
   }
 
   pendingCount(): number {
@@ -1472,7 +1467,9 @@ export class MuseSessionRegistry {
       callTool: async (call) => {
         const current = live;
         if (!current) throw new Error("Session is not ready");
-        const id = `muse_tool_${current.toolCounter}`;
+        // The bridge mints a UUID for each call. A per-session counter
+        // repeats after restart or replacement while prior results survive.
+        const id = `muse_tool_${call.id}`;
         return new Promise<HarnessToolResult>((resolve, reject) => {
           // The opencode-side tool cannot be aborted from here, but the wait
           // can: release the parked call so it does not leak. The caller sees

@@ -3,7 +3,7 @@ import type { LanguageModelV3CallOptions, LanguageModelV3Prompt, LanguageModelV3
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HarnessEvent } from "../src/contract/index.js";
+import type { HarnessEvent, HarnessToolBridge } from "../src/contract/index.js";
 import { MuseHarnessAdapter } from "../src/adapter.js";
 import { contextNoticePath, readContextNotice } from "../src/context-notice.js";
 import { fingerprintCompactionOutput, fingerprintTranscript, sha256 } from "../src/fingerprint.js";
@@ -1863,6 +1863,35 @@ describe("transcript reconciliation", () => {
 });
 
 describe("MuseSessionRegistry tools", () => {
+  test("a late result from before replacement cannot satisfy a new call", async () => {
+    const bridges: HarnessToolBridge[] = [];
+    const adapter = new MuseHarnessAdapter();
+    adapter.openSession = async ({ toolBridge }) => {
+      bridges.push(toolBridge!);
+      return MuseHarnessSession.fromNativeSession(
+        fakeHost().host, { sessionId: "oc", cwd: "/tmp" }, `native-${bridges.length}`,
+      );
+    };
+    const registry = new MuseSessionRegistry(adapter);
+    try {
+      const first = await registry.get("oc", "/tmp");
+      const call = { name: "lookup", input: { q: 1 } };
+      const old = bridges[0]!.callTool({ ...call, id: "before" });
+      const oldId = [...first.pending.keys()][0]!;
+      first.resolvePending(oldId, { content: [] });
+      await old;
+      const next = await registry.get("oc", "/tmp", undefined, undefined, undefined, { replace: first });
+      const fresh = bridges[1]!.callTool({ ...call, id: "after" });
+      const newId = [...next.pending.keys()][0]!;
+      next.resolvePending(oldId, { content: [] });
+      expect(next.isPending(newId)).toBe(true);
+      next.resolvePending(newId, { content: [{ type: "text", text: "fresh" }] });
+      expect((await fresh).content).toEqual([{ type: "text", text: "fresh" }]);
+    } finally {
+      await registry.closeAll();
+    }
+  });
+
   test("each session's bridge serves only that session's tools", async () => {
     const opened: Array<{ sessionId: string; list: () => ReadonlyArray<{ name: string }> }> = [];
     const adapter = {

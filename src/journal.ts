@@ -43,10 +43,10 @@ export type JournalPhase = "INTENT" | "ARMED" | "DONE";
 
 /** The identity fields every row repeats, so any row is self-describing. */
 export interface JournalCall {
-  /** Minted once per logical call. Never the `muse_tool_n` provider id. */
+  /** Minted once per logical call, independently of the provider id. */
   readonly id: string;
   readonly session: string;
-  /** The provider `toolCallId` (`muse_tool_n`); a join key, never a call key. */
+  /** The provider `toolCallId`; a join key, never a call key. */
   readonly toolCallId: string;
   readonly tool: string;
   /** SHA-256 of canonical JSON arguments. The arguments themselves are absent. */
@@ -333,8 +333,8 @@ export interface RecoveryResult {
  * with different arguments is a different logical call: its stale result closes
  * nothing.
  *
- * Several unresolved rows can share one provider id because `muse_tool_n`
- * resets per process. That case is ambiguous: a single prompt result cannot be
+ * Older sessions reused `muse_tool_n` after a restart. Several unresolved
+ * rows may therefore share one id. A single prompt result cannot be
  * attributed to one logical row, so no row is marked `DONE`, and at most one
  * unknown result is injected per provider id.
  */
@@ -346,8 +346,7 @@ export function recoverOutcomes(
   if (unresolved.length === 0) return { prompt, completed: [], injected: [] };
 
   const resultIds = new Set<string>();
-  // The provider id alone is not a logical-call key: `muse_tool_n` resets per
-  // process, so a prompt can carry a same-id call with different arguments. A
+  // A prompt can carry a same-id call with different arguments. A
   // prompt part is eligible only when its argument hash is the one recorded.
   const callArgs = new Map<string, Set<string>>();
   for (const message of prompt) {
