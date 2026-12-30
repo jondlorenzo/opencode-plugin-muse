@@ -58,6 +58,10 @@ describe("host config", () => {
       expect(settings.provider).toBe("meta");
       expect(settings.run.toolset).toEqual([...BRIDGE_TOOLSET]);
       expect(settings.run.system_prompt).toBe(CONTROL_SYSTEM_PROMPT);
+      expect(settings.run.system_prompt).toContain("sessionID in execute");
+      expect(settings.run.system_prompt).toContain("OPENCODE_SESSION_ID in shell");
+      expect(settings.run.system_prompt).toContain("own direct children");
+      expect(settings.run.system_prompt).toContain("ask before searching shared files");
       expect(settings.run.workflow_trigger_mode).toBe("off");
       expect(settings.run.context_usage_message_enabled).toBe(false);
       expect(settings.run.context_slimming).toEqual({
