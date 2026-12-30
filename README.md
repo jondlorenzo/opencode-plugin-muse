@@ -18,35 +18,49 @@ for your account.
 
 ```bash
 muse login
-opencode plugin add @jonathand34/opencode-plugin-muse@1.5.1
+opencode plugin add @jonathand34/opencode-plugin-muse@latest
 opencode models
 ```
 
-Choose a `muse/` model from the list. If you see Ember 1.1, try:
+With `@latest`, [OpenCode checks for updates](https://opencode.ai/docs/plugins)
+at startup and every 24 hours. To pin a release, replace `@latest` with
+`@1.5.1`. If you already have a plugin entry in `opencode.jsonc`, edit
+it in place.
+
+If `opencode models` lists `muse/muse-ember-1.1`, try:
 
 ```bash
 opencode run -m muse/muse-ember-1.1 "hello"
 ```
 
-If you prefer to edit `opencode.jsonc`, use this in place of `plugin add`:
+![OpenCode selects Muse Ember, reads notes.md, runs ./count.sh and reports seven lines](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
+
+## Keep your main model and use Muse Ember for subagents
+
+Merge these settings into `opencode.jsonc`. If you ran `plugin add` above,
+you only need the `agents` entries. Leave your main `model` unchanged.
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@jonathand34/opencode-plugin-muse@1.5.1"]
+  "plugins": ["@jonathand34/opencode-plugin-muse@latest"],
+  "agents": {
+    "general": { "model": "muse/muse-ember-1.1#max" },
+    "explore": { "model": "muse/muse-ember-1.1#max" }
+  }
 }
 ```
 
-In [12 Linux combinations tested with Muse Bridge 1.5.0](https://github.com/jondlorenzo/opencode-plugin-muse/blob/v1.5.0/docs/compatibility.md),
-Ember recalled a ticket across a restart and read a new file value through
-OpenCode, covering both minimums together and OpenCode 2.7.0 + CLI 1.5.5.
-
-![OpenCode selects Muse Ember, reads notes.md, runs ./count.sh and reports seven lines](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
+Ask `@explore` to find your project's entry point. New `explore` and
+`general` tasks default to Ember Max under **Muse Agent**. Other
+[subagents](https://opencode.ai/docs/agents) keep their own settings
+or inherit the parent model.
 
 ## Choosing a Muse integration
 
-Choose Muse Bridge if you want OpenCode to run tools and keep the
-conversation across restarts while the Muse CLI handles sign-in.
+In [12 Linux combinations tested with Muse Bridge 1.5.0](https://github.com/jondlorenzo/opencode-plugin-muse/blob/v1.5.0/docs/compatibility.md),
+Ember recalled a ticket across a restart and read a new file value through
+OpenCode. Tests covered both minimums together and OpenCode 2.7.0 + CLI 1.5.5.
 
 - If [`@rasyid_rafi/opencode-muse`](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse/v/0.1.12)
   already works for you, you can keep it. It defaults to the `empty` preset
@@ -57,6 +71,8 @@ conversation across restarts while the Muse CLI handles sign-in.
 - [opencode-muse-auth](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/README.md)
   lets you sign in via `/connect` without installing the Muse CLI.
   See its [account access disclaimer](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/DISCLAIMER.md).
+
+[Compare sign-in and tool execution across six integrations](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/comparison.md).
 
 ## How it works
 
@@ -87,7 +103,7 @@ conversation across restarts while the Muse CLI handles sign-in.
 {
   "plugins": [
     {
-      "package": "@jonathand34/opencode-plugin-muse@1.5.1",
+      "package": "@jonathand34/opencode-plugin-muse@latest",
       "options": { "sessionLog": true }
     }
   ]

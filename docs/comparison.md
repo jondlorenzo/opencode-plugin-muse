@@ -1,33 +1,38 @@
-# Muse options for OpenCode
+# Muse Code subscriptions in OpenCode
 
-A dated comparison of the OpenCode plugins that spend a Muse Code subscription.
-Each row links to that project's own README, and the notes say what its README
-states. `verified 2026-11-24`; corrections welcome through
-[this repository's issues](https://github.com/jondlorenzo/opencode-plugin-muse/issues).
+If you want to keep your main model and delegate work to Muse Ember,
+choose an integration that lets OpenCode run the tools. That way, the
+worker can use the tools and permissions you configured for its role.
+See [Muse Bridge's subagent setup](../README.md#keep-your-main-model-and-use-muse-ember-for-subagents).
 
-The rows are grouped by where the credential lives and who executes tools, not
-ranked. Read the linked README before choosing; features and versions move.
+We checked the linked project documentation on December 30, 2026. The
+table describes each project's defaults. We haven't run a head-to-head
+benchmark.
 
-| Project | Credential boundary | Who executes tools | Tested host pair | Package / install | Notes |
-|---|---|---|---|---|---|
-| [Muse Bridge for OpenCode](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/README.md) (this package) | Plugin spawns the signed-in `muse serve` host; no Muse credential reaches the plugin or opencode; the API key opencode sees is a placeholder. | opencode executes every bridged call; Muse's built-in tools, workflows, and subagents are off. | opencode 2.4.6 / Muse CLI 1.4.28 (live smoke 2026-12-08; X9a/X9b on 2.4.1 / 1.4.25) | `opencode plugin add @jonathand34/opencode-plugin-muse` | Republished upstream plus patches 1-5 and a `/connect` row; SLSA provenance attestation and immutable GitHub Releases from `v1.0.0`. verified 2026-12-08 |
-| [pgquiles/opencode-muse](https://github.com/pgquiles/opencode-muse/blob/main/README.md) | CLI-mediated through `muse serve`; README states no subscription credential is extracted, cached, or injected into OpenCode. | Muse's own tools by default; `OPENCODE_MUSE_TOOL_BACKEND=opencode` moves tool execution to opencode. | Muse CLI 1.4.12, 1.4.13, 1.4.14, 1.4.20; opencode 2.0.32 and 2.2.5 appear in the README's probes | `"plugins": ["opencode-muse@1.1.0"]` | Contributor lane by default with an opt-out; conversational Muse approvals; PDF, audio, and video attachments. verified 2026-11-24 |
-| [jaylamping/open-muse](https://github.com/jaylamping/open-muse/blob/main/README.md) | Local OpenAI-compatible proxy drives `muse serve` under the CLI's own sign-in; README states no API key. | Muse's agent runs with its own sandboxed tools; tool activity streams back to opencode. | opencode 1.18.30 and 2.0.27 / Muse CLI 1.4.6, on Windows and macOS | `"plugins": [{ "package": "open-muse" }]` on 2.x; `"plugin": ["open-muse"]` on 1.x. A source build is also documented. No npm release found for `open-muse` on 2026-11-24. | Proxy-based design; README documents Windows sandbox setup. verified 2026-11-24 |
-| [swalker326/opencode-muse-code](https://github.com/swalker326/opencode-muse-code/blob/main/README.md) | Reads the Muse CLI login or macOS keychain and mints an API key; requests go directly to `https://api.meta.ai/v1`. | opencode executes the tool calls the model returns. | opencode V2, tested on 2.0.8; Muse CLI version not stated | `opencode plugin add opencode-muse-code`; npm `opencode-muse-code@0.1.2` | Direct API path with the minted key; models discovered at startup and every 30 minutes. verified 2026-11-24 |
-| [TheStreamCode/opencode-muse-auth](https://github.com/TheStreamCode/opencode-muse-auth/blob/main/README.md) | Device-code login mints a stable inference key into opencode's auth or integration store; the OAuth token stays in memory. | opencode executes tools; a loopback adapter rewrites tool names and parameters for the Model API. | opencode 2.2.4 or newer for inference through the adapter; no Muse CLI | `"plugins": ["opencode-muse-auth"]`; npm `opencode-muse-auth@0.5.2` | README warns that Meta may restrict or revoke account or credential access; its disclaimer is the source for that. verified 2026-11-24 |
-| [rasyidrafi/opencode-muse](https://github.com/rasyidrafi/opencode-muse/blob/master/README.md) | CLI-mediated through `@muse-code/sdk` and `muse serve`. | opencode executes every tool call through a per-session MCP bridge; README documents `MUSE_PRESET=empty` for OpenCode-only tools. | opencode v2.2+ / Muse CLI 1.4.x; no single live pair stated | `opencode plugin add @rasyid_rafi/opencode-muse`; npm `@rasyid_rafi/opencode-muse@0.1.9` | Upstream project this package is republished from. verified 2026-11-24 |
+## Integrations that run the signed-in Muse CLI
 
-## Reading the table
+These projects use `muse serve`. Sign in with `muse login` first.
 
-- **Credential boundary** is where the subscription credential stays. A
-  CLI-mediated plugin lets `muse serve` make the request under its own sign-in;
-  a direct-API plugin mints a key and calls the model endpoint itself.
-- **Who executes tools** decides which permission system sees a tool call. With
-  opencode executing, opencode's permission rules and history apply. With Muse
-  executing, Muse's own approval and sandbox behavior applies.
-- **Tested host pair** is copied from each README and is not re-run here. An
-  absent exact pair means the README gives a range, not that the project is
-  untested.
+| Project | Who runs tools by default? | What to check |
+|---|---|---|
+| [Muse Bridge](https://github.com/jondlorenzo/opencode-plugin-muse/blob/v1.5.1/README.md) (this project) | OpenCode | Uses a private Muse configuration, removes `META_API_KEY` from Muse child processes and defaults Contributor mode to off. [Compatibility tests](compatibility.md) cover restarts and repeated compaction. |
+| [@rasyid_rafi/opencode-muse](https://github.com/rasyidrafi/opencode-muse/blob/13a1fcf51c3e19b5fad4b617dced524b8a0b6511/README.md) | OpenCode | The upstream project that Muse Bridge forked. Uses the `empty` preset and defaults Contributor mode to off. |
+| [pgquiles/opencode-muse](https://github.com/pgquiles/opencode-muse/blob/1ef21dcfaa9711268f689fa6f91a96e77f7ae5d2/README.md) | Muse | Set `OPENCODE_MUSE_TOOL_BACKEND=opencode` for OpenCode tools. The plugin removes `META_API_KEY` from its child environment. Contributor mode defaults to on; use `OPENCODE_MUSE_CONTRIBUTOR_MODE=off` for standard usage. |
+| [open-muse](https://github.com/jaylamping/open-muse/blob/981023fb4b1112e5970ef3e083437a425096ebf8/README.md) | Muse | A local proxy streams Muse's tool activity back to OpenCode. On Windows, set up the Muse sandbox before running shell commands. |
 
-This page compares mechanisms, not quality. No row implies endorsement by Meta,
-opencode, or the projects listed.
+Contributor mode offers more usage and allows training on your content.
+Check [Meta's subscription documentation](https://dev.meta.ai/docs/muse-code/subscriptions)
+before enabling it.
+
+## Integrations that call the Meta API directly
+
+Both projects below use an inference key and let OpenCode run the tools.
+Check the project's account access guidance and your subscription terms
+before choosing this approach.
+
+| Project | How it signs in |
+|---|---|
+| [opencode-muse-auth](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/README.md) | Use `/connect` without installing the Muse CLI. Device login creates an inference key that OpenCode stores. Read the project's [account access warning](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/DISCLAIMER.md). |
+| [opencode-muse-code](https://github.com/swalker326/opencode-muse-code/blob/4690c3f4540343c0138224d2c5a9caa7c8b6b0a0/README.md) | Can use an existing Muse CLI login to obtain a key. An explicit key or a key in the environment takes precedence. |
+
+These are community projects. For corrections, please [open an issue](https://github.com/jondlorenzo/opencode-plugin-muse/issues).
