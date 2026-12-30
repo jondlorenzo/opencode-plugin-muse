@@ -202,7 +202,7 @@ and changes allowance warnings and diagnostics. The provider build produces
 0d54493e846cf37ed18f794a00799523193751529958a865055015c81ffdd72d
 ```
 
-The Ember 1.1 display name change preserves the `muse` provider ID,
+The 1.5.2 Ember 1.1 display name change preserves the `muse` provider ID,
 `Muse Agent` provider name and `muse-ember-1.1` model ID. The provider
 build still produces 224 files:
 

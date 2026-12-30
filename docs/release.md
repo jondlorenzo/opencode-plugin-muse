@@ -4,14 +4,20 @@ This page is the operational release record: what is published, what the release
 tree must prove, and how a version reaches npm. It does not itself authorize a
 publish, a staged upload, a tag, or a push.
 
-## 1.5.0 release
+## 1.5.2 changes
 
-The [1.5.0 npm package](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse/v/1.5.0)
-and tag `v1.5.0` both point to `28791da`. See the [live checks](compatibility.md)
-and [build hash](provenance.md).
+The only change in `src/` since 1.5.1 is the Ember 1.1 display name.
+See the [release notes](../CHANGELOG.md#152) and [build hash](provenance.md).
 
 ## Previous releases
 
+- [1.5.1](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse/v/1.5.1)
+  and tag `v1.5.1` point to `8d762e9`. This release isolates the subscription
+  login from inherited API keys and updates the packaged doctor.
+
+- [1.5.0](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse/v/1.5.0)
+  and tag `v1.5.0` both point to `28791da`. See the [live checks](compatibility.md)
+  and [build hash](provenance.md).
 - `1.4.1`, from tag `v1.4.1`, was documentation-only over
   `1.4.0` — supported versions are stated by most-recent major version,
   floored where the cumulative 50% mark falls within that major
@@ -33,8 +39,6 @@ and [build hash](provenance.md).
   2026-12-08. `restart-live`, `fork-live`, and `model-live` pass on that pair;
   `containment-live`'s tool-call turn was quota-blocked (429, reset
   2026-12-09T03:15:47Z) after its tool-listing turn proved bridge-only tools.
-- The tags are `v0.1.12`, `v1.0.0`, `v1.0.1`, `v1.1.0`, `v1.2.0`, `v1.2.1`,
-  `v1.3.0`, `v1.3.1`, `v1.3.2`, `v1.3.3`, `v1.4.0`, and `v1.4.1`; `v1.0.0`, `v1.0.1`, and `v1.1.0` have immutable GitHub Releases.
 - `1.1.0` adds the `/connect` `Muse Agent` row and the login status built on
   it; its record and hashes are in [`provenance.md`](provenance.md).
 - `1.0.1` is documentation-only: no source, `dist/`, dependency, export,
@@ -137,11 +141,11 @@ this checkout. The release rule is:
 lists the permitted packages and prints the waived names. High or critical
 findings in other dependencies still block publication.
 
-### 1.5.1 packed-install review
+### 1.5.1 and 1.5.2 packed-install review
 
-On 2026-12-30, `npm audit --omit=dev` in a clean install reported 16
-moderate packages, one high and zero critical. The advisory IDs and
-severities matched the 1.5.0 release audit. npm counts affected packages,
+On 2026-12-30, `npm audit --omit=dev` in clean installs of both versions
+reported 16 moderate packages, one high and zero critical. All 37 advisory
+IDs and severities matched the 1.5.0 release audit. npm counts affected packages,
 including dependents, and groups multiple advisories under one package.
 
 All three paths below start at `@opencode/plugin@2.6.7` → `@opencode/util@2.6.7`.

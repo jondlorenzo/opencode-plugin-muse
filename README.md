@@ -24,7 +24,7 @@ opencode models
 
 With `@latest`, [OpenCode checks for updates](https://opencode.ai/docs/plugins)
 at startup and every 24 hours. To pin a release, replace `@latest` with
-`@1.5.1`. If you already have a plugin entry in `opencode.jsonc`, edit
+`@1.5.2`. If you already have a plugin entry in `opencode.jsonc`, edit
 it in place.
 
 If `opencode models` lists `muse/muse-ember-1.1`, try:
@@ -234,7 +234,7 @@ Run the doctor from a trusted workspace with Node 22+ (no Bun required).
 It checks the installation and shows rolling and weekly usage when available.
 
 ```bash
-npx --package=@jonathand34/opencode-plugin-muse@1.5.1 -- opencode-plugin-muse-doctor
+npx --package=@jonathand34/opencode-plugin-muse@1.5.2 -- opencode-plugin-muse-doctor
 ```
 
 - `NpmInstallFailedError`: install in your config directory and load the
