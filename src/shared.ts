@@ -1,16 +1,3 @@
-import type { MuseSessionRegistry } from "./session-registry.js";
-
-/**
- * The plugin and the provider entrypoint are separate modules: OpenCode loads
- * the plugin from TypeScript source but imports the provider from its bundled
- * JavaScript. They share the process, so the registry lives on `globalThis`.
- */
-const KEY = "__opencodeMuseRegistry__";
-
-export function setGlobalRegistry(registry: MuseSessionRegistry): void {
-  (globalThis as Record<string, unknown>)[KEY] = registry;
-}
-
 /**
  * Process-wide plugin activation claim, for runtime double-load detection.
  *
@@ -19,15 +6,15 @@ export function setGlobalRegistry(registry: MuseSessionRegistry): void {
  * `setup`. The second registration used to mask the first's verdicts: a
  * strict-host or containment refusal in one copy left the other copy's
  * provider live, so the session started anyway. The claim lives on
- * `globalThis` for the same reason the registry does: two copies of the
+ * `globalThis` because two copies of the
  * plugin (npm build, checkout source) are separate modules in one process,
  * and only the process-global survives that split. The first `setup` claims
- * the name ("server" here, "tui" in the TUI part — separate processes,
- * separate claims); a later claim is a duplicate that waits for the first
+ * the name (one server claim per Location, one for the TUI); a later
+ * claim in that scope is a duplicate that waits for the first
  * copy's outcome and mirrors it: `active` suppresses the second
  * registration entirely, a refusal re-throws instead of starting unguarded.
  *
- * The claim only binds copies that carry it (≥1.4.0). A pre-guard copy
+ * The claim only binds copies using the same key. An older copy
  * cannot be suppressed from outside; the doctor's duplicate-entry warning
  * is the config-level half of the same defence.
  *
@@ -48,6 +35,10 @@ export type ActivationClaim =
 
 /** How long a refusal is mirrored to a duplicate load before a retry may claim. */
 export const ACTIVATION_REFUSAL_MIRROR_MS = 2_000;
+
+export function claimLocation(directory: string): ActivationClaim {
+  return claimActivation(`server:${directory}`);
+}
 
 interface ActivationSlot {
   readonly token: symbol;
@@ -100,6 +91,13 @@ export function claimActivation(
       slot.state = outcome === "active" ? "active" : "refused";
       slot.settledAtMs = now();
       resolveSlot(outcome);
+      if (outcome !== "active") {
+        // Failed Locations may never load again. Bound the lifetime of their entries.
+        const timer = setTimeout(() => {
+          if (slots.get(name) === slot) slots.delete(name);
+        }, ACTIVATION_REFUSAL_MIRROR_MS);
+        timer.unref?.();
+      }
     },
     release: () => {
       if (slots.get(name)?.token === token) slots.delete(name);

@@ -14,6 +14,7 @@ export interface MuseAdapterOptions {
   readonly host?: MuseHost;
   /** Options used when this adapter spawns its own host. */
   readonly hostOptions?: MuseHostOptions;
+  readonly onStart?: (facts: HostFacts) => Promise<void>;
 }
 
 /**
@@ -32,12 +33,15 @@ export class MuseHarnessAdapter implements LanguageAdapter {
 
   private readonly injectedHost: MuseHost | undefined;
   private readonly hostOptions: MuseHostOptions;
+  private readonly onStart: MuseAdapterOptions["onStart"];
+  private disposed = false;
   private host: MuseHost | undefined;
   private hostPromise: Promise<MuseHost> | undefined;
 
   constructor(options: MuseAdapterOptions = {}) {
     this.injectedHost = options.host;
     this.hostOptions = options.hostOptions ?? {};
+    this.onStart = options.onStart;
   }
 
   getCapabilities(): HarnessCapabilities {
@@ -83,13 +87,25 @@ export class MuseHarnessAdapter implements LanguageAdapter {
     return MuseHarnessSession.create(host, createInput);
   }
 
+  async ready(): Promise<void> {
+    await this.ensureHost();
+  }
+
   private ensureHost(): Promise<MuseHost> {
+    if (this.disposed) return Promise.reject(new Error("Muse adapter disposed"));
     if (this.injectedHost) return Promise.resolve(this.injectedHost);
     if (this.host) return Promise.resolve(this.host);
     if (this.hostPromise) return this.hostPromise;
     let attempt: Promise<MuseHost>;
     attempt = MuseHost.spawn(this.hostOptions).then(
-      (host) => {
+      async (host) => {
+        try {
+          await this.onStart?.(hostFactsFrom(host.initializeResult, host.fingerprintWarning));
+          if (this.disposed) throw new Error("Muse adapter disposed");
+        } catch (error) {
+          await host.close().catch(() => undefined);
+          throw error;
+        }
         this.host = host;
         // A crash must not poison every later open: forget this host, so the
         // next caller spawns a new one and takes the existing resume path.
@@ -102,13 +118,11 @@ export class MuseHarnessAdapter implements LanguageAdapter {
         void host.gone?.then(() => this.forgetHost(host));
         return host;
       },
-      (error) => {
-        // A rejected spawn is not a host: caching it would turn one bad minute
-        // into a permanent failure for the life of the opencode process.
-        if (this.hostPromise === attempt) this.hostPromise = undefined;
-        throw error;
-      },
-    );
+    ).catch((error) => {
+      // Let a later request retry a failed spawn or validation.
+      if (this.hostPromise === attempt) this.hostPromise = undefined;
+      throw error;
+    });
     this.hostPromise = attempt;
     return attempt;
   }
@@ -127,5 +141,10 @@ export class MuseHarnessAdapter implements LanguageAdapter {
     this.host = undefined;
     this.hostPromise = undefined;
     await host?.close();
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await this.close();
   }
 }

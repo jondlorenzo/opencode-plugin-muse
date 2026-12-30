@@ -1,9 +1,106 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MuseHost } from "../src/host.js";
+import { HEADERS } from "../src/language-model.js";
+import { MusePlugin } from "../src/plugin.js";
 import {
   ACTIVATION_REFUSAL_MIRROR_MS,
   claimActivation,
+  claimLocation,
   type ActivationClaim,
 } from "../src/shared.js";
+
+test("server setup: two Locations, duplicate entry, fallback directories, reload, failed registration", async () => {
+  const root = mkdtempSync(join(tmpdir(), "muse-locations-"));
+  const original = MuseHost.spawn;
+  const env = { MUSE_BIN: process.env.MUSE_BIN, MUSE_CONTAINMENT: process.env.MUSE_CONTAINMENT,
+    MUSE_HOST_SESSION_LOG: process.env.MUSE_HOST_SESSION_LOG,
+    MUSE_PROBE_PROMPT: process.env.MUSE_PROBE_PROMPT, MUSE_PRESET: process.env.MUSE_PRESET };
+  const configs: string[] = [];
+  const spawned: string[] = [];
+  const disposed: string[] = [];
+  const registered: string[] = [];
+  const cold = join(root, "cold");
+  const attempts: boolean[] = [];
+  const cleanups: Array<() => void | Promise<void>> = [];
+  const load = async (directory: string, fail = false) => {
+    let request!: (event: object) => Promise<void>;
+    const context = {
+      location: { directory }, options: {},
+      storage: { get: async () => undefined },
+      provider: { transform: async (fn: (editor: object) => void) => {
+        if (fail) throw new Error("registration failed");
+        fn({ add: ({ models }: { models: unknown[] }) => {
+          expect(models.length).toBe(1);
+          registered.push(directory);
+        } });
+      } },
+      aisdk: { hook: async () => {} },
+      session: {
+        hook: async (name: string, fn: typeof request) => { if (name === "model.request") request = fn; },
+        get: async () => { throw new Error("no session metadata"); },
+      },
+    };
+    const cleanup = await MusePlugin.setup(context as unknown as Parameters<typeof MusePlugin.setup>[0]);
+    if (!cleanup) throw new Error("expected a disposer");
+    cleanups.push(cleanup);
+    return { request, cleanup };
+  };
+  try {
+    process.env.MUSE_BIN = join(root, "no-cli");
+    process.env.MUSE_CONTAINMENT = "off";
+    process.env.MUSE_PROBE_PROMPT = "0";
+    delete process.env.MUSE_PRESET;
+    MuseHost.spawn = async (opts = {}) => {
+      const cwd = opts.cwd!;
+      if (cwd === cold) attempts.push(opts.sessionLog!);
+      else expect(opts.sessionLog).toBe(false);
+      spawned.push(cwd);
+      configs.push(opts.env!.XDG_CONFIG_HOME!);
+      return {
+        initializeResult: { schema: { fingerprint: "test" }, grantedCapabilities: ["sessionMcp"] },
+        listSelectableModels: async () => cwd === cold && !opts.sessionLog ? [] : [{ modelId: "muse-ember-1.1" }],
+        connection: { request: async () => ({}) },
+        exited: new Promise(() => {}),
+        close: async () => { disposed.push(cwd); },
+      } as unknown as MuseHost;
+    };
+    const a = join(root, "A"), b = join(root, "B");
+    const [first, second] = await Promise.all([load(a), load(b)]);
+    await load(a);
+    expect(registered.sort()).toEqual([a, b]);
+    expect(spawned.sort()).toEqual([a, b]);
+    expect(disposed.sort()).toEqual([a, b]);
+    for (const kind of ["primary", "generate"]) {
+      const headers: Record<string, string> = {};
+      await second.request({ kind, headers, model: { providerID: "muse" }, sessionID: "s" });
+      expect(headers[HEADERS.directory]).toBe(b);
+    }
+    await first.cleanup();
+    await load(a);
+    await load(b);
+    expect(registered).toEqual([a, b, a]);
+    await expect(load(join(root, "failure"), true)).rejects.toThrow("registration failed");
+    expect(disposed.length).toBe(4);
+    expect(existsSync(configs.at(-1)!)).toBe(false);
+    process.env.MUSE_HOST_SESSION_LOG = "1";
+    await load(cold);
+    expect(attempts).toEqual([false, true]);
+    expect(disposed.length).toBe(6);
+    expect(registered.at(-1)).toBe(cold);
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup();
+    MuseHost.spawn = original;
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+  expect(configs.some(path => existsSync(path))).toBe(false);
+});
 
 /**
  * Runtime double-load detection: the first `setup` claims the slot, a second
@@ -23,6 +120,18 @@ function duplicate(claim: ActivationClaim) {
 }
 
 describe("the activation claim", () => {
+  test("two Locations can register independently and still reject a duplicate in each", async () => {
+    const a = primary(claimLocation("/first"));
+    const b = primary(claimLocation("/second"));
+    a.settle({ refused: "strict" });
+    b.settle("active");
+    await expect(duplicate(claimLocation("/first")).outcome).resolves.toEqual({ refused: "strict" });
+    await expect(duplicate(claimLocation("/second")).outcome).resolves.toBe("active");
+    a.release();
+    primary(claimLocation("/first")).release();
+    await expect(duplicate(claimLocation("/second")).outcome).resolves.toBe("active");
+    b.release();
+  });
   test("a duplicate waits for the pending primary and mirrors active", async () => {
     const name = "double-load-active";
     const first = primary(claimActivation(name));

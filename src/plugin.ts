@@ -36,6 +36,7 @@ import {
   museBinFailure,
   resolveMuseBinFromProcess,
   resolveSessionLog,
+  type MuseHostOptions,
 } from "./host.js";
 import {
   AGENT_OPTION,
@@ -50,7 +51,7 @@ import { digestCharBudget, makeCompactionDigest, makeLocalTitle, nativeCompactio
 import { probeMuseLogin } from "./login-status.js";
 import { MUSE_INTEGRATION_ID, registerMuseIntegration } from "./registration.js";
 import { MuseSessionRegistry, type SessionStore } from "./session-registry.js";
-import { claimActivation, setGlobalRegistry } from "./shared.js";
+import { claimLocation } from "./shared.js";
 import { appendLedgerRow } from "./usage-ledger.js";
 import { probeToolsetObservation, sessionsRoot } from "./toolset-record.js";
 import { packageVersion } from "./version.js";
@@ -262,7 +263,7 @@ function watchMuseLoginStatus(
   const apply = async (verdict: "signed-in" | "signed-out"): Promise<void> => {
     const connection = await integration.connection.active(MUSE_INTEGRATION_ID);
     // Without a connection there is no tick to correct; the row reads blank.
-    if (connection === undefined) return;
+    if (abort.signal.aborted || connection === undefined) return;
     const wanted =
       verdict === "signed-out"
         ? ({ status: "needs_auth", message: LOGIN_STATUS_MESSAGE } as const)
@@ -293,6 +294,7 @@ function watchMuseLoginStatus(
   };
 
   const sync = async (): Promise<void> => {
+    if (abort.signal.aborted) return;
     // One probe at a time. An event during a probe asks for exactly one rerun,
     // which is what a connect does: the credential write and the row refresh
     // both arrive, and the second must not queue a third.
@@ -360,6 +362,7 @@ function watchMuseLoginStatus(
      * login working. Any other failure says nothing, so the row keeps its state.
      */
     report: (signal) => {
+      if (abort.signal.aborted) return;
       // A turn verdict is newer than any probe already in flight; bumping the
       // version makes those probes discard their result when they return.
       verdictVersion += 1;
@@ -370,16 +373,37 @@ function watchMuseLoginStatus(
   };
 }
 
-/**
- * OpenCode plugin entrypoint.
- *
- * Registers the `muse` provider and supplies its AI SDK. OpenCode owns the
- * agent loop; Muse is the language model, and OpenCode's tools reach Muse
- * through the harness tool bridge.
- */
+// An empty data directory may have no model catalog until a durable host
+// fetches it. Retry once with the configured durability, closing both hosts.
+async function discover(hostOptions: MuseHostOptions) {
+  for (const sessionLog of hostOptions.sessionLog ? [false, true] : [false]) {
+    const discovery = new MuseHarnessAdapter({ hostOptions: { ...hostOptions, sessionLog } });
+    let facts: HostFacts | undefined;
+    let models: Array<Record<string, unknown>> = [];
+    try {
+      facts = await discovery.getHostFacts();
+      if (strictHostRequested()) {
+        const refusal = strictHostRefusal(facts);
+        if (refusal !== null) throw new Error(`MUSE_STRICT_HOST: ${refusal}`);
+      }
+      void checkAllowance({ read: () => discovery.readUsage() });
+      models = await discovery.listModels();
+    } catch (error) {
+      if (strictHostRequested() && strictHostRefusal(facts) !== null) {
+        throw new Error(`MUSE_STRICT_HOST: ${strictHostRefusal(facts)}`, { cause: error });
+      }
+      console.warn("[opencode-muse] model discovery failed:", error);
+    } finally {
+      await discovery.dispose();
+    }
+    if (models.length || sessionLog === hostOptions.sessionLog) return { facts, models };
+  }
+  return { facts: undefined, models: [] };
+}
+
 /**
  * Double-load guard (see `claimActivation` in shared.ts): the first setup
- * claims the process-global "server" slot; a duplicate load — a second
+ * claims its Location's slot; a duplicate load — a second
  * `plugins` entry naming this package — waits for the first copy's outcome.
  * Active suppresses the second registration entirely; a refusal (strict
  * host, containment, missing CLI) is re-thrown instead of masked by this
@@ -389,7 +413,7 @@ function watchMuseLoginStatus(
 export const MusePlugin = Plugin.define({
   id: PLUGIN_ID,
   async setup(ctx) {
-    const claim = claimActivation("server");
+    const claim = claimLocation(ctx.location.directory);
     if (claim.kind === "duplicate") {
       const outcome = await claim.outcome;
       if (outcome !== "active") throw new Error(outcome.refused);
@@ -398,30 +422,36 @@ export const MusePlugin = Plugin.define({
       );
       return async () => {};
     }
+    const disposers: Array<() => void | Promise<void>> = [];
+    const cleanup = async () => {
+      for (const dispose of disposers.splice(0).reverse()) {
+        try {
+          await dispose();
+        } catch (error) {
+          console.warn("[opencode-muse] cleanup failed:", error);
+        }
+      }
+    };
     try {
-      const cleanup = await setupMusePlugin(ctx);
+      await setupMusePlugin(ctx, disposers);
       claim.settle("active");
       return async () => {
-        await cleanup();
-        claim.release();
+        try {
+          await cleanup();
+        } finally {
+          claim.release();
+        }
       };
     } catch (error) {
+      await cleanup();
       claim.settle({ refused: error instanceof Error ? error.message : String(error) });
       throw error;
     }
   },
 });
 
-async function setupMusePlugin(ctx: Plugin.Context) {
-  // Steps are ordered and each consumes what the one above discovered, so this
-  // stays one function: a split would thread five values or add a context
-  // object that exists to be passed. In order: 1 config dir (or `empty` when it
-  // cannot be written), 2 adapter (host options, trust, contributor mode),
-  // 3 session store + registry, 4 host handshake (drift, sessionMcp, strict
-  // refusal), 5 model catalog + limits + efforts, 6 developer-prompt probe,
-  // 7 containment treaty, 8 host ledger row, 9 provider transform + AI SDK hook,
-  // 10 session hooks (request, retry, agent context, compaction, title),
-  // 11 returned cleanup closure.
+async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void | Promise<void>>) {
+  const cwd = ctx.location.directory;
 
   // Muse reads its prompt and toolset from settings.json at startup, so the
   // only way to keep it to inference is a private config dir: the file pins
@@ -441,7 +471,8 @@ async function setupMusePlugin(ctx: Plugin.Context) {
   const museBin = resolvedMuse.command;
   let hostConfig: HostConfigPaths | undefined;
   try {
-    hostConfig = await writeMuseHostConfig({ museBin });
+    hostConfig = await writeMuseHostConfig({ museBin, cwd });
+    disposers.push(hostConfig.remove);
   } catch (error) {
     // A session that runs without containment beats one that cannot start,
     // so the old preset remains the fallback. It hides the session's own
@@ -471,32 +502,24 @@ async function setupMusePlugin(ctx: Plugin.Context) {
     console.warn(`[opencode-muse] ${warning}`);
   }
   console.info(`[opencode-muse] session log: ${sessionLog.enabled ? "on" : "off"} (${sessionLog.source})`);
-  const adapter = new MuseHarnessAdapter({
-    hostOptions: {
-      museBin,
-      sessionLog: sessionLog.enabled,
-      ...(preset !== undefined
-        ? { preset }
-        : hostConfig === undefined
-          ? { preset: "empty" }
-          : { env: { ...process.env, XDG_CONFIG_HOME: hostConfig.xdg } }),
-      // With the `empty` preset Muse turns contributor mode on, which routes
-      // every model to its `-contributor` variant; a model without one
-      // (ember) then fails. Off keeps the model id authoritative, so both the
-      // base entry and the contributor entry work.
-      contributorMode: contributorModeFromEnv(process.env.MUSE_CONTRIBUTOR_MODE),
-      // Required: without it Muse withholds the per-session bridge server
-      // (the host recorded "MCP startup withheld 1 server: workspace is
-      // untrusted" when the flag was dropped, T1). Trust also loads the
-      // repo's own hooks and rules, so the startup line below names them
-      // instead of implying the workspace is contained.
-      trustWorkspace: true,
-    },
-  });
+  const hostOptions: MuseHostOptions = {
+    cwd,
+    museBin,
+    sessionLog: sessionLog.enabled,
+    ...(preset !== undefined
+      ? { preset }
+      : hostConfig === undefined
+        ? { preset: "empty" }
+        : { env: { ...process.env, XDG_CONFIG_HOME: hostConfig.xdg } }),
+    // The empty preset otherwise routes even models with no Contributor variant.
+    contributorMode: contributorModeFromEnv(process.env.MUSE_CONTRIBUTOR_MODE),
+    // Muse withholds per-session MCP servers in untrusted workspaces.
+    trustWorkspace: true,
+  };
   // Workspace trust is granted because the bridge requires it. Skills are
   // instructions and stay a warning; hooks are commands, and the gate that
   // refuses them runs where `hook/list` can be asked, at session start.
-  const hazards = workspaceTrustHazards(process.cwd());
+  const hazards = workspaceTrustHazards(cwd);
   const skills = hazards.filter((hazard) => hazard !== join(".muse", "hooks.json"));
   if (skills.length > 0) {
     console.warn(
@@ -517,16 +540,35 @@ async function setupMusePlugin(ctx: Plugin.Context) {
       await ctx.storage.set(key, value);
     },
   };
-  const registry = new MuseSessionRegistry(adapter, store);
-  setGlobalRegistry(registry);
-
   // The SDK already knows the served schema and every grant; keeping them
   // is what lets the containment report name drift instead of guessing.
   const containmentMode = containmentModeFromEnv();
-  let hostFacts: HostFacts | undefined;
-  try {
-    hostFacts = await adapter.getHostFacts();
-    console.info(`[opencode-muse] host ${describeHostFacts(hostFacts)}`);
+  // A durable host can spend a core maintaining an existing session index even
+  // before it sees a turn. Only the inference adapter needs durable sessions.
+  const { facts: hostFacts, models } = await discover(hostOptions);
+  const adapter = new MuseHarnessAdapter({
+    hostOptions,
+    onStart: async (facts) => {
+      if (strictHostRequested()) {
+        const refusal = strictHostRefusal(facts);
+        if (refusal !== null) throw new Error(`MUSE_STRICT_HOST: ${refusal}`);
+      }
+      if (!sessionMcpGranted(facts)) throw new Error("Muse did not grant sessionMcp for inference");
+      if (facts.schemaFingerprint !== registry.hostFingerprint) {
+        const key = promptProbeKey(facts.schemaFingerprint);
+        const delivery = parsePromptDelivery(await ctx.storage.get(key).catch(() => undefined));
+        if (containmentMode === "strict" && delivery !== "pass") {
+          throw new Error("Muse schema changed; reload to verify developer instructions");
+        }
+        registry.setPromptDelivery(delivery);
+        registry.setHostFingerprint(facts.schemaFingerprint);
+      }
+    },
+  });
+  const registry: MuseSessionRegistry = new MuseSessionRegistry(adapter, store);
+  disposers.push(() => purgeStagedPdfs(cwd), () => registry.shutdown());
+  if (hostFacts) {
+    console.info(`[opencode-muse] discovery host ${describeHostFacts(hostFacts)}`);
     if (containmentMode !== "off") {
       if (hasSchemaDrift(hostFacts)) {
         console.warn(`[opencode-muse] ${schemaDriftWarning(hostFacts)}`);
@@ -537,28 +579,10 @@ async function setupMusePlugin(ctx: Plugin.Context) {
         );
       }
     }
-  } catch (error) {
-    console.warn("[opencode-muse] host handshake facts unavailable:", error);
-  }
-  if (strictHostRequested()) {
-    const refusal = strictHostRefusal(hostFacts);
-    if (refusal !== null) throw new Error(`MUSE_STRICT_HOST: ${refusal}`);
   }
   registry.setHostFingerprint(hostFacts?.schemaFingerprint ?? null);
 
-  // Once per run, not per turn: a warning that repeats every step is noise,
-  // and the window's reset stamp is what makes "once" meaningful. It cannot
-  // block a start, and a host that cannot answer leaves it silent.
-  void checkAllowance({ read: () => adapter.readUsage() });
-
   const providerID = Provider.ID.make(PROVIDER_ID);
-
-  let models: Array<Record<string, unknown>> = [];
-  try {
-    models = await registry.listModels();
-  } catch (error) {
-    console.warn("[opencode-muse] model discovery failed:", error);
-  }
   const modelInfos = models.map((model) => toModelInfo(providerID, model));
   if (models.length > 0) {
     const sources = models.map((model) => resolveModelLimits(model).context.source);
@@ -585,7 +609,7 @@ async function setupMusePlugin(ctx: Plugin.Context) {
   if (shouldProbe && promptDelivery === "unknown") {
     const canary = `muse-${randomUUID().slice(0, 8)}`;
     try {
-      promptDelivery = (await registry.probeDeveloperPrompt(canary, String(models[0]?.modelId ?? "") || undefined))
+      promptDelivery = (await registry.probeDeveloperPrompt(canary, String(models[0]?.modelId ?? "") || undefined, cwd))
         ? "pass"
         : "fail";
       await ctx.storage.set(probeKey, promptDelivery);
@@ -712,14 +736,13 @@ async function setupMusePlugin(ctx: Plugin.Context) {
   //
   // The watch below keeps that row honest about `muse login`. It exists only
   // where the row does, and it stops with the plugin.
-  let stopLoginWatch: () => void = () => {};
   if (ctx.integration !== undefined) {
     try {
       await ctx.integration.transform((editor) => {
         registerMuseIntegration(editor);
       });
       const loginWatch = watchMuseLoginStatus(ctx, museBin);
-      stopLoginWatch = loginWatch.stop;
+      disposers.push(loginWatch.stop);
       // A finished turn is better evidence than a probe: an auth failure is
       // the login refusing, a clean finish is the login working. That closes
       // the window where a login expires mid-session.
@@ -768,6 +791,7 @@ async function setupMusePlugin(ctx: Plugin.Context) {
         delete event.headers[HEADERS.variant];
       }
       event.headers[HEADERS.kind] = event.kind;
+      event.headers[HEADERS.directory] = cwd;
       if (event.kind !== "primary") return;
       event.headers[HEADERS.session] = event.sessionID;
       try {
@@ -853,16 +877,4 @@ async function setupMusePlugin(ctx: Plugin.Context) {
     { providerID },
   );
 
-  return async () => {
-    purgeStagedPdfs();
-    stopLoginWatch();
-    await registry.closeAll();
-    await adapter.close();
-    // Do not delete the private config dir here. An opencode hot reload (a
-    // rebuild of this local plugin) can dispose this instance while one of
-    // its `muse serve` hosts is still serving a session; removing the dir
-    // strips that host's settings and auth link, so every later turn fails
-    // "not logged in". These dirs are 0700, hold only settings and an auth
-    // symlink, and /tmp reclaims them.
-  };
 }

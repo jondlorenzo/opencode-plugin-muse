@@ -27,6 +27,103 @@ import {
 
 const STARTED = { "session/start": { session: { sessionId: "native-1", modelId: "muse-spark-1.3" } } };
 
+describe("Location host lifetime", () => {
+  test("shutdown settles a stream that was still waiting for a turn", async () => {
+    const h = fakeHost();
+    const session = MuseHarnessSession.fromNativeSession(h.host, { sessionId: "oc", cwd: "/tmp" }, "n");
+    const live = new LiveSession("oc", session, { current: [] });
+    const { parts, controller } = captureParts();
+    live.setActiveTurn(true, "running");
+    live.attach(controller);
+    await live.close();
+    expect(parts.map(part => part.type)).toEqual(["error", "finish"]);
+  });
+  test("admission, a running turn and an unanswered tool each prevent idle retirement; reopen waits", async () => {
+    const stored = new Map<string, string>();
+    let closed = 0;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const opened: Array<string | undefined> = [];
+    const adapter = {
+      openSession: async (input: { sessionId: string; cwd: string; resumeSessionId?: string }) => {
+        opened.push(input.resumeSessionId);
+        return MuseHarnessSession.create(fakeHost(STARTED).host, { sessionId: input.sessionId, cwd: input.cwd });
+      },
+      close: async () => { closed++; await gate; },
+    } as unknown as MuseHarnessAdapter;
+    const registry = new MuseSessionRegistry(adapter, {
+      get: async key => stored.get(key),
+      set: async (key, value) => { stored.set(key, value); },
+    }, undefined, 15);
+    const gap = () => new Promise(resolve => setTimeout(resolve, 55));
+    try {
+      const first = await registry.withHost(async () => {
+        const live = await registry.get("oc", "/tmp");
+        await gap();
+        expect(closed).toBe(0);
+        live.setActiveTurn(true, "long");
+        return live;
+      });
+      await gap();
+      expect(closed).toBe(0);
+      first.setActiveTurn(false);
+      first.pending.set("approval", { reject: () => {} } as never);
+      await gap();
+      expect(closed).toBe(0);
+      first.pending.clear();
+      await gap();
+      expect(closed).toBe(1);
+      const next = registry.withHost(() => registry.get("oc", "/tmp"));
+      await gap();
+      expect(opened).toEqual([undefined]);
+      release();
+      expect(await next).not.toBe(first);
+      expect(opened).toEqual([undefined, "native-1"]);
+    } finally {
+      release();
+      await registry.shutdown();
+    }
+    await expect(registry.get("oc", "/tmp")).rejects.toThrow("disposed");
+  });
+
+  test("a rejected utility start releases its session", async () => {
+    let closes = 0;
+    const registry = new MuseSessionRegistry({
+      openSession: async () => ({
+        subscribe: async function* () { await new Promise(() => {}); },
+        startTurn: async () => { throw new Error("start refused"); },
+        close: async () => { closes++; },
+      }),
+    } as unknown as MuseHarnessAdapter);
+    await expect(registry.runOnce("/tmp", [])).rejects.toThrow("start refused");
+    expect(closes).toBe(1);
+  });
+
+  test("concurrent requests share validation; refusal closes the host and a retry can spawn", async () => {
+    const original = MuseHost.spawn;
+    let starts = 0, closes = 0;
+    MuseHost.spawn = async () => {
+      starts++;
+      return { initializeResult: {}, exited: new Promise(() => {}), close: async () => { closes++; } } as unknown as MuseHost;
+    };
+    const adapter = new MuseHarnessAdapter({ onStart: async () => {
+      if (starts === 1) throw new Error("schema refused");
+    } });
+    try {
+      const results = await Promise.allSettled([adapter.ready(), adapter.ready()]);
+      expect(results.map(r => r.status)).toEqual(["rejected", "rejected"]);
+      expect(closes).toBe(1);
+      await adapter.ready();
+      expect(starts).toBe(2);
+      await adapter.dispose();
+      await expect(adapter.ready()).rejects.toThrow("disposed");
+      expect(closes).toBe(2);
+    } finally {
+      MuseHost.spawn = original;
+    }
+  });
+});
+
 interface RecordedCommand {
   method: string;
   params: Record<string, unknown>;

@@ -634,8 +634,8 @@ export class MuseHost {
    * Tell every registered session the host is gone.
    *
    * `closed` is set before the connection is closed on purpose: an intentional
-   * shutdown must not look like a crash, and the registry closes its sessions
-   * before the adapter closes the host, so nothing is left waiting here.
+   * shutdown must not look like a crash. The registry owns the remaining
+   * sessions and settles them on disposal.
    */
   private announceExit(reason: HostDeathReason): void {
     if (this.closed || this.exitAnnounced) return;

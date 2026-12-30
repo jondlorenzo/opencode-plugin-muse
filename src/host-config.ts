@@ -83,6 +83,7 @@ export interface HostConfigPaths {
 }
 
 export interface HostConfigOptions {
+  readonly cwd?: string;
   /** Prompt written to `run.system_prompt`; defaults to the control prompt. */
   readonly systemPrompt?: string;
   /** Toolset allowlist; defaults to the bridge namespace. */
@@ -314,6 +315,7 @@ const execFileAsync = promisify(execFile);
 export async function collectSkillsOffReport(
   museBin: string,
   env: NodeJS.ProcessEnv,
+  cwd?: string,
 ): Promise<SkillsProbeReport> {
   const root = mkdtempSync(join(tmpdir(), "opencode-muse-skills-"));
   const xdg = join(root, "config");
@@ -322,6 +324,7 @@ export async function collectSkillsOffReport(
   delete clean.MUSE_CONTRIBUTOR_MODE;
   try {
     const { stdout } = await execFileAsync(museBin, ["skills", "list", "--json"], {
+      cwd,
       env: { ...clean, XDG_CONFIG_HOME: xdg, MUSE_NO_AUTO_UPDATE: "1" },
       timeout: 30_000,
       maxBuffer: 16 << 20,
@@ -379,12 +382,8 @@ export async function writeMuseHostConfig(
         off,
         status: Object.keys(off).length === 0 ? "empty" : "enumerated",
       }))
-    : await collectSkillsOffReport(options.museBin ?? "muse", options.env ?? process.env);
+    : await collectSkillsOffReport(options.museBin ?? "muse", options.env ?? process.env, options.cwd);
   const skillsOff = skillsReport.off;
-
-  const xdg = mkdtempSync(join(options.baseDir ?? tmpdir(), "opencode-muse-"));
-  const dir = join(xdg, "muse");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   // Explicit overrides win; otherwise derive from the user's opencode
   // compaction.buffer. No readable buffer derives undefined and defaults apply.
@@ -430,8 +429,16 @@ export async function writeMuseHostConfig(
       hard_threshold: options.hardThreshold ?? derivedThresholds?.hardThreshold ?? 0.1,
     },
   };
+  const xdg = mkdtempSync(join(options.baseDir ?? tmpdir(), "opencode-muse-"));
+  const dir = join(xdg, "muse");
   const settingsPath = join(dir, "settings.json");
-  writeFileSync(settingsPath, `${JSON.stringify(settings, null, 1)}\n`, { mode: 0o600 });
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 1)}\n`, { mode: 0o600 });
+  } catch (error) {
+    rmSync(xdg, { recursive: true, force: true });
+    throw error;
+  }
 
   const authSource = join(userMuseConfigDir(options), "auth.json");
   try {

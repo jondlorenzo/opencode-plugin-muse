@@ -6,7 +6,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
@@ -51,6 +51,20 @@ function pointerPath(pointer: string): string {
 }
 
 describe("PDF staging", () => {
+  test("disposing one Location keeps other Locations' files and unowned files", async () => {
+    const [a, b] = await Promise.all([workspace(), workspace()]);
+    const pdf = { mediaType: "application/pdf", data: PDF_BASE64 };
+    const first = pointerPath(stagePdfAttachment(pdf, a)!);
+    const second = pointerPath(stagePdfAttachment(pdf, b)!);
+    purgeStagedPdfs(a);
+    expect(existsSync(first)).toBe(false);
+    expect(existsSync(second)).toBe(true);
+    await mkdir(stagedPdfNames(a), { recursive: true });
+    await writeFile(first, PDF_BYTES);
+    stagePdfAttachment(pdf, a);
+    purgeStagedPdfs(a);
+    expect(existsSync(first)).toBe(true);
+  });
   test("a base64 PDF is written read-only and the pointer names it", async () => {
     const ws = await workspace();
     const pointer = stagePdfAttachment(

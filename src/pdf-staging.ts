@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { decodeBase64Data, formatBytes } from "./attachments.js";
 
 /**
@@ -61,18 +61,18 @@ function hashOf(bytes: Uint8Array): string {
 /** Write `bytes` under their content-hash name; the staged path, or undefined. */
 function stagePdfBytes(bytes: Uint8Array, workspace: string): string | undefined {
   const name = `${hashOf(bytes).slice(0, 32)}.pdf`;
-  const dir = join(workspace, PDF_STAGING_DIR);
+  const dir = resolve(workspace, PDF_STAGING_DIR);
   const path = join(dir, name);
   try {
     if (!existsSync(path)) {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
+      stagedPaths.add(path);
       chmodSync(path, 0o444);
     }
   } catch {
     return undefined;
   }
-  stagedPaths.add(path);
   return path;
 }
 
@@ -222,9 +222,11 @@ export async function prewarmPdfAttachments(
   }
 }
 
-/** Remove every file this process staged. Best-effort; missing files are fine. */
-export function purgeStagedPdfs(): void {
+/** Only delete files created here, and only for the Location being disposed. */
+export function purgeStagedPdfs(workspace?: string): void {
   for (const path of stagedPaths) {
+    if (workspace !== undefined && dirname(path) !== resolve(workspace, PDF_STAGING_DIR)) continue;
+    stagedPaths.delete(path);
     try {
       unlinkSync(path);
       // Take the staging directory with it when empty; a concurrent session
@@ -234,5 +236,4 @@ export function purgeStagedPdfs(): void {
       // Already gone, or read-only directory: the workspace owner can clear it.
     }
   }
-  stagedPaths.clear();
 }

@@ -212,6 +212,13 @@ export class MuseLanguageModel implements LanguageModelV3 {
   }
 
   async doStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
+    if ((options.headers?.[HEADERS.kind] ?? "primary") !== "primary") return this.prepareStream(options);
+    // Admission includes attachment processing and the wait for the turn ack.
+    // After admission the registry can see active turns and parked tool calls.
+    return this.registry.withHost(() => this.prepareStream(options));
+  }
+
+  private async prepareStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
     // Sections, in order: 1 headers (kind, session, directory, effort); 2 tools
     // to bridge definitions, with non-primary kinds leaving for `runUtility`;
     // 3 provider options to the agent and instruction preamble; 4 session lookup,

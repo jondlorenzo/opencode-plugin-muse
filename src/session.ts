@@ -1550,10 +1550,10 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       this.requestWaiters.clear();
       if (!this.hostGone) {
         try {
-          await this.host.connection.command(
+          await bounded(this.host.connection.command(
             "session/leave",
             { sessionId: this.nativeId, stop: true },
-          );
+          ), this.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, undefined, "session/leave");
         } catch {
           // Leaving is best-effort; the host may already be gone.
         }
