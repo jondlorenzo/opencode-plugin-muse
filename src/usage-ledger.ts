@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   cacheEpochOf,
   calibrateCacheShare,
+  isEligibleSample,
   type CacheShareSource,
   type CacheShareStep,
 } from "./context-budget.js";
@@ -425,8 +426,10 @@ async function withCacheShareRatio(
   entry: UsageEntry,
   env: NodeJS.ProcessEnv,
 ): Promise<UsageEntry> {
-  const history = await readUsageHistory(env);
-  const estimate = calibrateCacheShare(history.map(cacheShareStepOf), cacheShareStepOf(entry));
+  const target = cacheShareStepOf(entry);
+  // Ineligible targets always report the prior, independent of the history.
+  const history = isEligibleSample(target) ? await readUsageHistory(env) : [];
+  const estimate = calibrateCacheShare(history.map(cacheShareStepOf), target);
   return {
     ...entry,
     ratio: estimate.ratio,

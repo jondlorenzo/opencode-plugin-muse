@@ -195,7 +195,7 @@ function clamp(value: number, low: number, high: number): number {
  * share observation here: the rule says missing and zero reset, and a zero
  * would drag an unmeasured prior around on every cold seed.
  */
-function isEligibleSample(step: CacheShareStep): boolean {
+export function isEligibleSample(step: CacheShareStep): boolean {
   if (step.kind !== undefined && step.kind !== "primary") return false;
   if (step.sessionID.length === 0 || !Number.isFinite(step.step)) return false;
   if (step.seed !== "full") return false;
