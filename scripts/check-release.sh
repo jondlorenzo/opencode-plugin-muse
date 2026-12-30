@@ -83,14 +83,8 @@ const flagged = Object.entries(report?.vulnerabilities ?? {})
   .map(([name]) => name);
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const direct = new Set(Object.keys(pkg.dependencies ?? {}));
-// Waiver (accepted 2026-12-09, review by 2027-02-28): high/critical confined
-// to the @opencode/plugin -> @opencode/util transitive chain. Upstream 2.4.6
-// pins cross-spawn 7.0.6 and tar 7.5.x, flagged by GHSA-ghv9-86vm-4v8m et al.
-// with fixAvailable=false. This plugin imports only Plugin/Model/Provider
-// values from the SDK and never invokes util's spawn/install/extract paths;
-// the cross-spawn advisories are Windows batch-file injection (this plugin
-// is Linux/macOS-tested, Windows best-effort). Direct dependencies are never
-// waived. See docs/release.md, Dependency gate.
+// Existing @opencode/plugin -> @opencode/util exception, review by 2027-02-28.
+// See docs/release.md, Dependency gate, for the packed-install review.
 const waivedChain = new Set([
   "@jonathand34/opencode-plugin-muse",
   "@opencode/plugin",

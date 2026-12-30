@@ -131,21 +131,38 @@ this checkout. The release rule is:
   review date;
 - **low or none:** record the result and proceed.
 
-**Accepted exception (2026-12-09, review by 2027-02-28):** high/critical
-findings confined to the `@opencode/plugin` → `@opencode/util` transitive
-chain do not block. Upstream 2.4.6 pins `cross-spawn@7.0.6` and `tar@7.5.x`,
-flagged by GHSA-ghv9-86vm-4v8m and companions with no fix available. This
-plugin imports only `Plugin`/`Model`/`Provider` values from the SDK and never
-invokes util's spawn, install, or extract paths; the cross-spawn advisories
-are Windows batch-file injection, and Windows support here is best-effort.
-Direct dependencies are never excepted: any high/critical in
-`@muse-code/sdk`, `@ai-sdk/provider`, or the `@jsquash/*` packages still
-blocks the release. `scripts/check-release.sh` enforces exactly this scope
-and prints the waived names. Revisit when upstream ships a fixed util, and
-no later than the review date.
+**Accepted exception (2026-12-09, reviewed 2026-12-30, review again by
+2027-02-28):** retain the existing exception for findings confined to the
+`@opencode/plugin` → `@opencode/util` dependency chain. The release script
+lists the permitted packages and prints the waived names. High or critical
+findings in other dependencies still block publication.
 
-Do not run `npm audit fix --force` as part of a release. The current release
-result is in `docs/evidence/2026-11-26-r30-dep.json`.
+### 1.5.1 packed-install review
+
+On 2026-12-30, `npm audit --omit=dev` in a clean install reported 16
+moderate packages, one high and zero critical. The advisory IDs and
+severities matched the 1.5.0 release audit. npm counts affected packages,
+including dependents, and groups multiple advisories under one package.
+
+All three paths below start at `@opencode/plugin@2.6.7` → `@opencode/util@2.6.7`.
+
+| Dependency | Finding | Decision |
+|---|---|---|
+| `glob@13.0.5` | [Cancellation](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4) and [ignore pattern expansion](https://github.com/advisories/GHSA-qxr8-q827-836c) | Moderate. npm offers no fix under the current pins. |
+| `minimatch@10.2.5` | [Pattern amplification](https://github.com/advisories/GHSA-g3hv-75wg-m249) and [literal escaping](https://github.com/advisories/GHSA-c859-jr93-m5j4) | Moderate. npm offers no fix under the current pins. |
+| `pacote` → `tar@7.5.24`, also via `node-gyp` | High. npm reports a fix available in the consumer install. | Retain the exception. A fix applied to the consumer's lockfile does not change what other users install. |
+
+A Node import trace of the installed provider and TUI loaded `@opencode/plugin`
+without loading `@opencode/util`, `glob`, `minimatch` or `tar`. Muse Bridge
+doesn't call the utility package's install, extraction or glob functions.
+This check covers the plugin entry points only. OpenCode's own plugin
+installation and discovery run separately.
+
+Review again if the import paths change or upstream updates the pins.
+Repeat the clean install before accepting a fix; repository overrides
+do not propagate to consumers. Do not run `npm audit fix --force` during
+a release. The [November audit](evidence/2026-11-26-r30-dep.json) records
+the earlier decision.
 
 ## Publish flow
 
