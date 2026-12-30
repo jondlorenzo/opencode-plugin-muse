@@ -12,6 +12,7 @@ import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  ALLOWANCE_NOTICE_MAX_AGE_MS,
   allowanceNoticePath,
   clearAllowanceNotice,
   readAllowanceNotice,
@@ -121,6 +122,26 @@ describe("the allowance notice", () => {
     // past and a number nobody can act on.
     expect(showAllowanceNotice(context, env)).toBe(false);
     expect(shown).toHaveLength(0);
+    expect(readAllowanceNotice(env)).toBeNull();
+  });
+
+  test("a notice with no reset stamp shows promptly, then expires by age", async () => {
+    const env = await stateEnv();
+    const { context, shown } = surface();
+    const missing = { ...NOTICE, resetsAtMs: null };
+
+    // Fresh: no reset stamp to expire against, but only just written.
+    writeAllowanceNotice(missing, env);
+    expect(showAllowanceNotice(context, env, NOTICE.atMs + 60_000)).toBe(true);
+    expect(shown).toHaveLength(1);
+    expect(readAllowanceNotice(env)).toBeNull();
+
+    // Stale: at the max age a reset-less notice is dropped, not shown.
+    writeAllowanceNotice(missing, env);
+    expect(
+      showAllowanceNotice(context, env, NOTICE.atMs + ALLOWANCE_NOTICE_MAX_AGE_MS),
+    ).toBe(false);
+    expect(shown).toHaveLength(1);
     expect(readAllowanceNotice(env)).toBeNull();
   });
 
@@ -369,6 +390,17 @@ describe("the footer status line", () => {
     writeAllowanceNotice({ ...NOTICE, resetsAtMs: Date.now() - 60_000 }, env);
     captureAllowanceNotice(env);
     expect(footerStatusText(env)).toBe("");
+  });
+
+  test("a reset-less token expires by age instead of living in the footer", async () => {
+    resetRememberedAllowance();
+    const env = await stateEnv();
+    writeAllowanceNotice({ ...NOTICE, resetsAtMs: null }, env);
+    captureAllowanceNotice(env);
+    expect(footerStatusText(env, NOTICE.atMs + 60_000)).toBe("allowance 94%");
+    expect(
+      footerStatusText(env, NOTICE.atMs + ALLOWANCE_NOTICE_MAX_AGE_MS),
+    ).toBe("");
   });
 
   test("lane and allowance tokens combine", async () => {

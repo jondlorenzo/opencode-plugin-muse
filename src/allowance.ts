@@ -30,6 +30,9 @@ export interface AllowanceUsage {
 /** Default: warn at 90 % of the rolling window. */
 export const ALLOWANCE_WARN_PERCENT = 90;
 
+/** Limit the lifetime of a footer warning when Muse supplies no reset time. */
+export const ALLOWANCE_NOTICE_MAX_AGE_MS = 5 * 60 * 1000;
+
 /** Read the threshold from the environment. `0` disables the warning. */
 export function allowanceWarnPercent(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.MUSE_ALLOWANCE_WARN_PERCENT?.trim();
@@ -147,7 +150,8 @@ export function isExpiredNotice(
   notice: AllowanceNotice,
   nowMs: number = Date.now(),
 ): boolean {
-  return notice.resetsAtMs !== null && notice.resetsAtMs <= nowMs;
+  if (notice.resetsAtMs !== null) return notice.resetsAtMs <= nowMs;
+  return nowMs - notice.atMs >= ALLOWANCE_NOTICE_MAX_AGE_MS;
 }
 
 /** `$XDG_STATE_HOME/opencode-muse/allowance-notice.json`, beside the ledger. */
@@ -213,9 +217,13 @@ export function clearAllowanceNotice(env: NodeJS.ProcessEnv = process.env): void
 /** The reset stamp already warned about, so one window warns once. */
 let warnedResetAtMs: number | null = null;
 
+/** A missing timestamp cannot identify a window. Warn once per process. */
+let warnedMissingReset = false;
+
 /** Test hook: forget the warned window. */
 export function resetAllowanceWarning(): void {
   warnedResetAtMs = null;
+  warnedMissingReset = false;
 }
 
 /**
@@ -245,16 +253,21 @@ export async function checkAllowance(
   if (isExpiredWindow(usage, nowMs)) return null;
   // The window is identified by when it resets; an absent stamp still warns,
   // but then only once per process, which is the best identity available.
-  const key = usage.window?.resetsAtMs ?? null;
-  if (warnedResetAtMs === key) return null;
-  warnedResetAtMs = key;
+  const resetsAtMs = usage.window?.resetsAtMs ?? null;
+  if (resetsAtMs === null) {
+    if (warnedMissingReset) return null;
+    warnedMissingReset = true;
+  } else {
+    if (warnedResetAtMs === resetsAtMs) return null;
+    warnedResetAtMs = resetsAtMs;
+  }
   const message = allowanceMessage(usage, percent, nowMs);
   log(message);
   writeAllowanceNotice(
     {
-      atMs: Date.now(),
+      atMs: nowMs,
       usedPercent: usage.window?.usedPercent ?? 0,
-      resetsAtMs: usage.window?.resetsAtMs ?? null,
+      resetsAtMs,
       message,
     },
     env,

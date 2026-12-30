@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   allowanceMessage,
   allowanceWarnPercent,
@@ -12,7 +15,7 @@ const RESET = Date.parse("2026-11-22T18:00:00.000Z");
 /** A clock inside the fixture's window, before its reset. */
 const NOW = Date.parse("2026-11-22T16:00:00.000Z");
 
-function usage(usedPercent: number, resetsAtMs = RESET) {
+function usage(usedPercent: number, resetsAtMs: number | null = RESET) {
   return {
     usage: {
       observedAtMs: Date.parse("2026-11-22T15:00:00.000Z"),
@@ -82,17 +85,20 @@ describe("threshold", () => {
 });
 
 describe("checkAllowance", () => {
+  const env = { XDG_STATE_HOME: mkdtempSync(join(tmpdir(), "muse-allowance-")) };
+  afterAll(() => rmSync(env.XDG_STATE_HOME, { recursive: true, force: true }));
+
   test("warns once per window, and again after the window resets", async () => {
     const lines: string[] = [];
     const source = { read: async () => usage(95) };
-    expect(await checkAllowance(source, {}, (line) => lines.push(line), NOW)).not.toBeNull();
-    expect(await checkAllowance(source, {}, (line) => lines.push(line), NOW)).toBeNull();
+    expect(await checkAllowance(source, env, (line) => lines.push(line), NOW)).not.toBeNull();
+    expect(await checkAllowance(source, env, (line) => lines.push(line), NOW)).toBeNull();
     expect(lines).toHaveLength(1);
 
     const nextWindow = { read: async () => usage(95, RESET + 5 * 60 * 60 * 1000) };
     const nextNow = RESET + 4 * 60 * 60 * 1000;
     expect(
-      await checkAllowance(nextWindow, {}, (line) => lines.push(line), nextNow),
+      await checkAllowance(nextWindow, env, (line) => lines.push(line), nextNow),
     ).not.toBeNull();
     expect(lines).toHaveLength(2);
   });
@@ -103,27 +109,45 @@ describe("checkAllowance", () => {
     // The observation is from a block that ended before this run: the number is
     // history, and "resets at" would name an instant already in the past.
     expect(
-      await checkAllowance(expired, {}, (line) => lines.push(line), RESET + 60_000),
+      await checkAllowance(expired, env, (line) => lines.push(line), RESET + 60_000),
     ).toBeNull();
     expect(lines).toHaveLength(0);
 
     // The skip did not claim the warn-once key: the next live window speaks.
     const live = { read: async () => usage(95, RESET + 60 * 60 * 1000) };
     expect(
-      await checkAllowance(live, {}, (line) => lines.push(line), RESET + 30 * 60 * 1000),
+      await checkAllowance(live, env, (line) => lines.push(line), RESET + 30 * 60 * 1000),
     ).not.toBeNull();
     expect(lines).toHaveLength(1);
+  });
+
+  test("a missing reset at 94% warns once per process, apart from known windows", async () => {
+    const lines: string[] = [];
+    const log = (line: string) => lines.push(line);
+    const missing = { read: async () => usage(94, null) };
+    const known = { read: async () => usage(94) };
+
+    expect(
+      await checkAllowance(missing, { ...env, MUSE_ALLOWANCE_WARN_PERCENT: "0" }, log, NOW),
+    ).toBeNull();
+    expect(await checkAllowance(missing, env, log, NOW)).not.toBeNull();
+    expect(lines[0]).toContain("the reset time is not reported");
+    expect(await checkAllowance(missing, env, log, NOW)).toBeNull();
+    expect(await checkAllowance(known, env, log, NOW)).not.toBeNull();
+    expect(await checkAllowance(missing, env, log, NOW)).toBeNull();
+    expect(await checkAllowance(known, env, log, NOW)).toBeNull();
+    expect(lines).toHaveLength(2);
   });
 
   test("stays quiet below the threshold and when disabled", async () => {
     const lines: string[] = [];
     expect(
-      await checkAllowance({ read: async () => usage(50) }, {}, (l) => lines.push(l), NOW),
+      await checkAllowance({ read: async () => usage(50) }, env, (l) => lines.push(l), NOW),
     ).toBeNull();
     expect(
       await checkAllowance(
         { read: async () => usage(99) },
-        { MUSE_ALLOWANCE_WARN_PERCENT: "0" },
+        { ...env, MUSE_ALLOWANCE_WARN_PERCENT: "0" },
         (l) => lines.push(l),
         NOW,
       ),
@@ -139,7 +163,7 @@ describe("checkAllowance", () => {
           throw new Error("host said no");
         },
       },
-      {},
+      env,
       (l) => lines.push(l),
       NOW,
     );
