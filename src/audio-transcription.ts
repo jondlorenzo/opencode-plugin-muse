@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, unlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeBase64Data, formatBytes } from "./attachments.js";
@@ -86,8 +86,10 @@ function audioBytes(part: AudioPart, maxBytes: number): Uint8Array | undefined {
   return decodeBase64Data(part.data, maxBytes);
 }
 
-function hashOf(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
+function noticeKey(part: AudioPart, bytes: Uint8Array): string {
+  // The cached text includes the filename and media type. Identical bytes
+  // attached under another name must not disclose the earlier label.
+  return `${createHash("sha256").update(bytes).digest("hex")}:${part.mediaType}:${labelFor(part)}`;
 }
 
 function labelFor(part: AudioPart): string {
@@ -126,7 +128,7 @@ export function audioTranscriptionOffNotice(part: AudioPart): string | undefined
 export function cachedAudioNotice(part: AudioPart): string | undefined {
   const bytes = audioBytes(part, MAX_AUDIO_BYTES);
   if (bytes === undefined) return undefined;
-  const cached = noticesByHash.get(hashOf(bytes));
+  const cached = noticesByHash.get(noticeKey(part, bytes));
   if (cached !== undefined) return cached;
   return audioTranscriptionEnabled() ? undefined : audioTranscriptionOffNotice(part);
 }
@@ -194,7 +196,7 @@ async function transcribe(part: AudioPart, opts: AudioTranscriptionOptions): Pro
   const maxBytes = opts.maxBytes ?? MAX_AUDIO_BYTES;
   const bytes = audioBytes(part, maxBytes);
   if (bytes === undefined) return undefined;
-  const hash = hashOf(bytes);
+  const hash = noticeKey(part, bytes);
   const cached = noticesByHash.get(hash);
   if (cached !== undefined) return { notice: cached, cacheable: true };
   // First-use consent gate: without the opt-in no subprocess runs at all.
@@ -205,12 +207,15 @@ async function transcribe(part: AudioPart, opts: AudioTranscriptionOptions): Pro
     return { notice: failureNotice(part, bytes, TRANSCRIPTION_OFF_REASON), cacheable: false };
   }
 
-  const dir = join(tmpdir(), "opencode-muse-audio");
-  const path = join(dir, `${hash}.${EXTENSIONS[part.mediaType as string]}`);
+  // Two concurrent transcripts of the same bytes must not unlink each other's input.
+  let dir: string | undefined;
+  let path: string;
   try {
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-"));
+    path = join(dir, `input.${EXTENSIONS[part.mediaType as string]}`);
     await writeFile(path, bytes, { mode: 0o600 });
   } catch {
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     return {
       notice: failureNotice(part, bytes, "The audio could not be written to a temporary file, so no transcript is available."),
       cacheable: false,
@@ -267,7 +272,7 @@ async function transcribe(part: AudioPart, opts: AudioTranscriptionOptions): Pro
       cacheable: true,
     };
   } finally {
-    await unlink(path).catch(() => undefined);
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -285,7 +290,7 @@ export async function transcribeAudioAttachment(
   if (outcome === undefined) return undefined;
   if (outcome.cacheable) {
     const bytes = audioBytes(part, opts.maxBytes ?? MAX_AUDIO_BYTES);
-    if (bytes !== undefined) noticesByHash.set(hashOf(bytes), outcome.notice);
+    if (bytes !== undefined) noticesByHash.set(noticeKey(part, bytes), outcome.notice);
   }
   return outcome.notice;
 }

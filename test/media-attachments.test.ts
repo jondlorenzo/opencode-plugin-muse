@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
@@ -123,6 +123,22 @@ describe("media/upload chunking", () => {
 });
 
 describe("audio transcript cache", () => {
+  test("simultaneous transcriptions have private input files", async () => {
+    if (process.platform === "win32") return; // fake transcriber uses sh
+    const dir = await mkdtemp(join(tmpdir(), "muse-audio-race-"));
+    try {
+      const command = join(dir, "fake-muse");
+      await writeFile(command, '#!/bin/sh\ntest -f "$3" && echo "$3"\n', { mode: 0o755 });
+      const part = { mediaType: "audio/wav", data: Buffer.from("simultaneous test") };
+      const run = () => transcribeAudioAttachment(part, { command, enabled: true });
+      const [a, b] = await Promise.all([run(), run()]);
+      expect(a).toContain("Transcript:");
+      expect(b).toContain("Transcript:");
+      expect(a).not.toEqual(b);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   test("prewarmed audio renders its transcript from the cache", async () => {
     if (process.platform === "win32") return; // the fake transcriber is a shell script
     const dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-test-"));
@@ -136,6 +152,7 @@ describe("audio transcript cache", () => {
     };
     await prewarmAudioAttachments([part], { command: script, enabled: true });
     expect(cachedAudioNotice(part)).toContain("Transcript: hello from the audio");
+    expect(cachedAudioNotice({ ...part, filename: "other.wav" }) ?? "").not.toContain("note.wav");
     // The direct entry point reads the same cache the render path reads.
     const notice = await transcribeAudioAttachment(part, { command: script, enabled: true });
     expect(notice).toContain("Transcript: hello from the audio");
