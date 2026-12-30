@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.1
+
+- Muse Bridge removes `META_API_KEY` from the environment of every Muse
+  process it starts. Earlier versions could pass a key to `muse serve`,
+  where it takes precedence over a subscription login. Other applications
+  keep their environment. If you relied on a key, sign in with `muse login`.
+- The packaged doctor runs on Node 22 or newer without Bun. It shows
+  weekly and rolling usage separately. If a fresh host has no reading,
+  the online doctor checks `muse usage --json`. It also recognizes an npm
+  installation without suggesting that you configure the `npx` cache path.
+- When Muse omits the rolling allowance reset time, the plugin now warns
+  once per process. The footer clears that warning after five minutes.
+- The setup guide explains Contributor mode and credits upstream for the
+  original OpenCode tool bridge and its defaults.
+
 ## 1.5.0
 
 ### Changed

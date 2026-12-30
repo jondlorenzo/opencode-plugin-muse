@@ -1,9 +1,10 @@
 # Muse Bridge: use your Muse Code subscription in OpenCode
 
-Run Muse Ember in [OpenCode](https://opencode.ai) without an API key.
-This unofficial OpenCode V2 plugin adds a `muse` provider. Your signed-in
-Muse Code CLI runs the model. OpenCode runs the tools under your
-[permissions](#safety) and keeps the conversation history.
+Run Muse Ember in [OpenCode](https://opencode.ai) through your signed-in
+Muse CLI. This unofficial OpenCode v2 plugin adds a `muse` provider. Muse
+runs each turn and streams tool calls; OpenCode executes them under its
+permissions and keeps the history. You don't need an API key.
+Neither Meta nor OpenCode endorses this plugin.
 
 [![npm version](https://img.shields.io/npm/v/@jonathand34/opencode-plugin-muse?label=npm)](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/LICENSE)
@@ -11,133 +12,128 @@ Muse Code CLI runs the model. OpenCode runs the tools under your
 
 ## Install and run Muse Ember
 
-You need OpenCode 2.x (2.4.4 or newer), Muse Code CLI 1.x (1.4.14 or
-newer) and a subscription with model access. Check the terms for your
-account. Neither Meta nor OpenCode endorses or supports this plugin.
+You need OpenCode 2.x (2.4.4+), Muse Code CLI 1.x (1.4.14+), and a subscription
+with model access. Check [Meta's subscription terms](https://dev.meta.ai/help/subscriptions/what-is-a-muse-code-subscription)
+for your account.
 
 ```bash
 muse login
-opencode plugin add @jonathand34/opencode-plugin-muse@1.5.0
+opencode plugin add @jonathand34/opencode-plugin-muse@1.5.1
 opencode models
 ```
 
-Look for a model starting with `muse/`. For example, if your account
-lists Ember 1.1:
+Choose a `muse/` model from the list. If you see Ember 1.1, try:
 
 ```bash
 opencode run -m muse/muse-ember-1.1 "hello"
 ```
 
-If you prefer to install by editing `opencode.jsonc`, add the plugin once:
+If you prefer to edit `opencode.jsonc`, use this in place of `plugin add`:
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@jonathand34/opencode-plugin-muse@1.5.0"]
+  "plugins": ["@jonathand34/opencode-plugin-muse@1.5.1"]
 }
 ```
 
-In [12 Linux version combinations](https://github.com/jondlorenzo/opencode-plugin-muse/blob/v1.5.0/docs/compatibility.md),
-Ember remembered a ticket across a restart and read a new value from a file
-through OpenCode. The tests covered both minimum versions together and
-OpenCode 2.7.0 with Muse CLI 1.5.5.
+In [12 Linux combinations tested with Muse Bridge 1.5.0](https://github.com/jondlorenzo/opencode-plugin-muse/blob/v1.5.0/docs/compatibility.md),
+Ember recalled a ticket across a restart and read a new file value through
+OpenCode, covering both minimums together and OpenCode 2.7.0 + CLI 1.5.5.
 
 ![OpenCode selects Muse Ember, reads notes.md, runs ./count.sh and reports seven lines](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
 
-## Muse Bridge vs. opencode-muse-auth
+## Choosing a Muse integration
 
-| Plugin | Where you sign in | How a request runs |
-|---|---|---|
-| Muse Bridge (this plugin) | `muse login` in your terminal | Choose `muse/…`. The plugin starts `muse serve` and sends the turn to the CLI. |
-| [opencode-muse-auth](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/README.md) | `/connect` in OpenCode | Choose the built-in `meta` provider. On V2 a local adapter handles requests without installing the Muse CLI. |
+Choose Muse Bridge if you want OpenCode to run tools and keep the
+conversation across restarts while the Muse CLI handles sign-in.
 
-The second row summarizes the other project's README. Both integrations
-are unofficial, and signing in doesn't guarantee access to a given model.
+- If [`@rasyid_rafi/opencode-muse`](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse/v/0.1.12)
+  already works for you, you can keep it. It defaults to the `empty` preset
+  with Contributor mode off. This fork adds a private Muse configuration
+  and changes how sessions resume.
+- Prefer Muse's own tools? [pgquiles/opencode-muse](https://www.npmjs.com/package/opencode-muse/v/1.2.0)
+  uses them by default and offers an OpenCode option.
+- [opencode-muse-auth](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/README.md)
+  lets you sign in via `/connect` without installing the Muse CLI.
+  See its [account access disclaimer](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/DISCLAIMER.md).
 
-## Limitations
+## How it works
 
-Muse's protocol limits which OpenCode settings the plugin can forward.
-
-| Setting | What happens |
-|---|---|
-| `temperature`, `topP`, `topK`, penalties, `seed`, `stop` | Not settable: Muse's protocol has no such field, and opencode 2.x has no surface that delivers one to a plugin provider. |
-| `provider.<id>.options.timeout` | opencode enforces it above the provider, so it never reaches the plugin. Use the watchdog variables below instead. |
-| `maxOutputTokens` | Not forwarded. The host fits its own output. |
-| Titles | Answered locally by the plugin; no Muse turn is spent. |
-| Model catalog | A snapshot taken at startup. A newly entitled model appears after a restart. |
-| Accounts | One signed-in identity per host. Switching means `muse logout`, a fresh login, and an opencode restart. |
-| API key (BYOK) | Not supported. There is no key lane: if Muse's attestation denies a request, the turn fails rather than degrading to a key. |
-| Attachments | Images are forwarded as bytes, and short videos (mp4/mov, ≤64 MiB) are uploaded to the host in chunks. PDFs (≤64 MiB) are staged read-only into `.opencode-muse-uploads/` in the workspace — purged at shutdown — and, when poppler's `pdftotext` is on PATH (the doctor's `pdf-text` row checks), their extracted text rides the turn, bounded, with the staged path still named for figures and scanned pages; without it the turn names the path and the model reads it with file tools. The bytes never enter the transcript. Audio (≤64 MiB) is transcribed by the signed-in CLI's `voice transcribe` under a 120 s deadline and quoted in the turn — only with `MUSE_AUDIO_TRANSCRIBE=1` (off by default; without it no subprocess runs and the turn names the clip with the opt-in instructions instead). Other files are named and skipped. |
-| Offline | None. A turn needs a live host and the vendor. |
-| Windows | Best-effort. The offline suite passes, but the shutdown ladder has no graceful rung and the vendor's sandbox may ask for UAC consent at startup. |
+- Muse Bridge starts `muse serve` over stdio. Its private configuration
+  disables Muse's tools, workflows and subagents and limits calls to the
+  OpenCode bridge. A local MCP server (`127.0.0.1`, random port, fresh
+  bearer token) carries the calls.
+- The Muse CLI handles your credentials. Muse Bridge removes `META_API_KEY`
+  from every Muse process it starts because the CLI prefers a key over
+  your login. This leaves your shell and other providers unchanged.
+- Contributor mode is off by default: the plugin passes
+  `--contributor-mode off` unless `MUSE_CONTRIBUTOR_MODE` is `1`, `true`,
+  or `on`. This leaves your [saved Muse setting](https://dev.meta.ai/docs/muse-code/subscriptions)
+  unchanged. Contributor mode offers more usage and allows training on
+  your content. You can also select models marked `Contributor` directly.
+  With automatic Contributor routing on, a model without that variant can fail.
+- At the step limit the plugin closes the turn and sends OpenCode's
+  text-only instruction as its own turn; the cap ends in a summary.
+  Reasoning effort maps from variants. `museAgent` and
+  `museInstructions` become developer instructions.
 
 ## Options
 
-`sessionLog` is the one option. It keeps Muse's native transcript and is on by
-default, so leaving it out changes nothing.
+`sessionLog` keeps Muse's native transcript; on by default.
 
 ```jsonc
 // opencode.jsonc
 {
   "plugins": [
     {
-      "package": "@jonathand34/opencode-plugin-muse@1.5.0",
+      "package": "@jonathand34/opencode-plugin-muse@1.5.1",
       "options": { "sessionLog": true }
     }
   ]
 }
 ```
 
-`false` passes `--no-session-log`, which removes warm resume: every turn reseeds
-from the full prompt. On a two-turn recall the second turn took 1,456 input
-tokens with the log and 10,770 without, and the gap grows with history. A project
-config entry naming this package replaces the global entry wholesale, so
-`MUSE_HOST_SESSION_LOG=0` is the override a repo file cannot erase. An
-unparseable value is ignored with a warning.
+`false` passes `--no-session-log`: no warm resume; each turn reseeds
+from the full prompt. Two-turn recall took 1,456 input tokens with the
+log, 10,770 without; the gap grows with history. A project entry
+replaces the global one wholesale, so `MUSE_HOST_SESSION_LOG=0`
+overrides repo config. Bad values are ignored with a warning.
 
-The TUI footer stays blank in a normal session. It carries one short token
-only for state opencode does not show itself: `lane:contributor` while
-contributor routing is on, and `allowance NN%` while an allowance warning is
-pending (absent usage data renders nothing, never `0%`).
+The footer shows `lane:contributor` when automatic routing is on and
+`allowance NN%` for a rolling usage warning. Without a reset time, that
+warning expires after five minutes. Run `muse usage` to check your allowance.
 
-## How it works
+## Limitations
 
-- Muse runs each turn: its loop streams tool calls, which opencode executes
-  under opencode's permissions; opencode keeps the transcript and history. The
-  plugin is a `LanguageModelV3` provider. Muse's own tools, workflows, and
-  subagents are off (below), so the loop it runs has only opencode's tools in it.
-- The plugin spawns `muse serve` over stdio and talks MSP to it. No Muse
-  credential leaves the CLI: the API key opencode sees is a placeholder that is
-  never sent to Muse.
-- A loopback-only MCP server (`127.0.0.1`, random port, per-start bearer token)
-  carries opencode's tools to Muse. Muse's own tools, workflows, subagents,
-  observer reminders, and skill catalog are off, and its toolset is pinned to
-  `mcp__opencode__*`, so spawning belongs to opencode.
-- Contributor mode is off on every run (`--contributor-mode off`), so no request
-  this plugin sends is a contributor request. That flag is a per-run override: it
-  does not change the saved switch, `contributor_mode_enabled` in
-  `~/.config/muse/settings.json`, and Muse saves that switch per computer. Muse
-  defaults a subscription to Contributor mode, which trades more usage for
-  training on your content, and that default covers every model.
-- At an agent's step limit the plugin closes the running turn and delivers
-  opencode's text-only instruction as a turn of its own, so the cap produces a
-  summary instead of a refused tool call.
-- Reasoning effort maps from opencode's model variants. `museAgent` and
-  `museInstructions` become session developer instructions.
+| Setting | What happens |
+|---|---|
+| `temperature`, `topP`, `topK`, penalties, `seed`, `stop` | Not settable: no protocol field; OpenCode 2.x cannot deliver one. |
+| `provider.<id>.options.timeout` | Enforced above the provider; plugin never sees it. Use watchdog variables. |
+| `maxOutputTokens` | Not forwarded; host fits its own output. |
+| Titles | Answered locally; no Muse turn spent. |
+| Model catalog | Snapshot at startup; new models after restart. |
+| Accounts | One identity per host. To switch, run `muse logout`, sign in again and restart the host. |
+| API keys | Unsupported. If Muse denies a request, the turn fails. |
+| Offline | Turns require a connection to Muse. |
+| Windows | Best effort. The sandbox may prompt for UAC consent, and shutdown can force the host to exit. |
 
-The MSP host is handed a private config directory, so these choices are per
-plugin run and do not touch your Muse config.
+Muse Bridge sends images as bytes and uploads MP4/MOV video in chunks.
+It stages PDFs read-only in `.opencode-muse-uploads/` until shutdown,
+names the path for file tools and includes a bounded text extract when
+`pdftotext` is available. Audio transcription (`muse voice transcribe`,
+120 s timeout) requires `MUSE_AUDIO_TRANSCRIBE=1`. The limit for video,
+PDF and audio is 64 MiB each. Other files and disabled audio are named
+and skipped.
 
 ## Safety
 
-Authority order: the Muse side runs with `allowAll`, so opencode's policies and
-permissions are the only gate a bridged call meets. opencode's base policy
-allows everything except `.env` reads, and every agent starts there. A fresh
-install therefore stops nothing a bridged call might do. Two mechanisms stop
-it, and they are not interchangeable.
+The Muse side runs `allowAll`, so OpenCode policies and permissions are
+the only gate for a bridged call. Default permissions are broad.
+Review them before working in a sensitive repository.
 
-`policies` is the recommended one: binary, never prompts, applied after agent
-rules and saved approvals.
+`policies` is the recommended gate: binary, no prompts, after agent
+rules and saved approvals:
 
 ```jsonc
 // opencode.jsonc
@@ -148,15 +144,12 @@ rules and saved approvals.
 }
 ```
 
-A denied call fails with `Blocked by configuration policy`, the model receives it
-as a tool error, and the turn continues. Expect a refusal the model can route
-around, not a wall, and not a content boundary: `grep` can read what `read` was
-refused.
+Denied calls return `Blocked by configuration policy` as a tool error.
+The turn can continue using other tools.
 
-`permissions` is the per-agent form, ordered with last match winning, and can
-`ask`. An `ask` rule is a prompt only when a person is attached; unattended turns
-settle it as a deny. To make a session unable to write, put the rules at the top
-level, where a deny removes the tool from the model's list:
+`permissions` is per-agent, last match wins. `ask` needs a person
+attached; unattended it settles as deny. Top-level rules go further: a
+deny there removes the tool from the model's list:
 
 ```jsonc
 {
@@ -167,104 +160,91 @@ level, where a deny removes the tool from the model's list:
 }
 ```
 
-Use the tool's own action name (`edit`, `shell`, `read`), not the bridged
-`<server>_<tool>` form: a bridged call executes as opencode's own tool.
-Measured on 2026-11-26: `{"action":"opencode_bash",...}` did not stop a shell
-write, while `{"action":"shell",...}` did. A per-agent ruleset alone is not
-enough if the agent can spawn a subagent, since the child inherits the default
-agent's rules; add a `subagent` deny to that agent.
+Use OpenCode's action names (`edit`, `shell`, `read`). Denying `read` alone
+still allowed `grep` and `shell` to read the same file in our tests. Cover
+every tool that can access the file. If per-agent restrictions matter,
+deny `subagent` too: children can inherit the default agent's rules.
 
-Two containment caveats. First, the plugin grants workspace trust because the
-bridge does not start without it, so a repo's `.muse/hooks.json` commands and
-project skills can load outside opencode's permissions, and
-`.agents/memory/MEMORY.md` can enter the prompt in an untrusted workspace.
-Repo-supplied hooks are refused at session open unless their hash is recorded
-with `bun run doctor --trust-hooks`; `MUSE_ALLOW_PROJECT_HOOKS=1` accepts one for
-a run. A deny on one tool does not reach the others: measured 2026-12-28, a
-`read` deny on a secret file left the same file readable through `grep`
-(exact contents in the tool output and the reply) and through `shell`, so deny
-every tool that can open the path (`read`, `grep`, `shell`), not just one.
-Second, the plugin pins no permission profile and cannot read the posture
-its own session runs under; no stable MSP method exposes that state to a client.
+The bridge requires workspace trust. Muse can load project skills and
+`.agents/memory/MEMORY.md` outside OpenCode permissions. Review
+`.muse/hooks.json` before allowing its commands. By default the plugin
+refuses unrecognized project hooks. Append `--trust-hooks` to the
+[doctor command](#troubleshooting) to trust the reviewed handlers by hash,
+or set `MUSE_ALLOW_PROJECT_HOOKS=1` for one run. The plugin cannot inspect
+Muse's active permission profile.
 
 The measured posture is in [docs/approval.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/approval.md).
 
 ## Native history
 
-`MUSE_NATIVE_HISTORY=1` lets the compaction hook return a native replacement
-window, so the next turn continues the same Muse session instead of reseeding.
-It is off by default and stays opt-in: no value has been measured in the unit the
-subscription bills.
-
-The split is deliberate. opencode owns session ids, forks, and rewinds;
-Muse owns the native inference transcript and compacts first, with
-opencode's digest as the emergency fallback. The native session is a cache, and the digest is both the portable
-fallback and the summary, so a model switch, a dropped window, or a refused
-resume still has the facts. A dropped native session costs a reseed, not the
-conversation. Evidence: [docs/native-history-evidence.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/native-history-evidence.md).
+OpenCode manages session IDs, forks and rewinds. `MUSE_NATIVE_HISTORY=1`
+lets a turn continue the same Muse session after compaction when possible.
+If resume fails, the plugin rebuilds context from OpenCode history and its
+digest. This option stays off by default because we haven't measured
+[subscription savings](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/native-history-evidence.md).
 
 ## Environment
 
-Read at startup, so a change takes effect on the next opencode start.
+Read at startup; changes apply at next start.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `MUSE_BIN` | `muse` | CLI the plugin spawns |
-| `MUSE_PRESET` | private config dir | preset the host runs with |
-| `MUSE_CONTAINMENT` | `warn` | `strict` refuses to start on a critical containment failure; `off` skips the checks |
-| `MUSE_CONTRIBUTOR_MODE` | off | `1`, `true`, or `on` restores Muse's contributor routing |
-| `MUSE_NATIVE_HISTORY` | off | same values; installs native compaction windows |
-| `MUSE_AUDIO_TRANSCRIBE` | off | `1`, `true`, or `on` transcribes audio attachments locally with the signed-in CLI; without it no transcriber subprocess runs |
-| `MUSE_STRICT_HOST` | off | `1` rejects a declared breaking change, missing fingerprint or unavailable session bridge. On OpenCode 2.6.7 a second copy older than 1.4.0 could mask a refusal. Remove duplicate installations before relying on strict mode. |
-| `MUSE_PROBE_PROMPT` | off | `1` probes developer-prompt delivery at startup |
-| `MUSE_CONTEXT_LIMIT` | model field, then 128k | overrides the model's context limit |
-| `MUSE_OUTPUT_LIMIT` | model field, then 8,192 | overrides the model's output limit |
-| `MUSE_SESSIONS_ROOT` | host home | where the containment report reads the host's toolset record |
-| `MUSE_DEBUG_CONTAINMENT` | off | `1` prints the containment report at startup |
-| `MUSE_ALLOW_PROJECT_HOOKS` | off | `1` runs the repo's `.muse/hooks.json` handlers for this run |
-| `MUSE_FIRST_BYTE_TIMEOUT_MS` | `900000` | how long a turn may go without a first frame; `0` disables |
-| `MUSE_IDLE_TIMEOUT_MS` | `180000` | silence after frames start; suspended while a bridged call is in flight; `0` disables |
-| `MUSE_IDLE_WARN_MS` | `90000` | silence before a warning is logged; `0` disables |
-| `MUSE_TOOL_CEILING_MS` | `0` (off) | longest one bridged tool call may run before the host is ended |
-| `MUSE_RETRY_CAP_MS` | `600000` | most a provider retry may extend the idle clock |
-| `MUSE_ALLOWANCE_WARN_PERCENT` | `90` | warn once per allowance window at or above this percentage; `0` disables |
-| `MUSE_HOST_SESSION_LOG` | on | `0`, `false`, or `off` passes `--no-session-log`; wins over `options.sessionLog` |
+| `MUSE_BIN` | `muse` | CLI spawned |
+| `MUSE_PRESET` | private config dir | host preset |
+| `MUSE_CONTAINMENT` | `warn` | `strict` refuses start on critical failure; `off` skips |
+| `MUSE_CONTRIBUTOR_MODE` | off | `1`/`true`/`on` enables routing |
+| `MUSE_NATIVE_HISTORY` | off | same values; native windows |
+| `MUSE_AUDIO_TRANSCRIBE` | off | same values; audio transcribed, else none |
+| `MUSE_STRICT_HOST` | off | `1` rejects breaking change, missing fingerprint, unavailable bridge. On 2.6.7, pre-1.4.0 second copy could mask refusal; remove duplicates first. |
+| `MUSE_PROBE_PROMPT` | off | `1` probes prompt delivery |
+| `MUSE_CONTEXT_LIMIT` | field, then 128k | overrides limit |
+| `MUSE_OUTPUT_LIMIT` | field, then 8,192 | overrides limit |
+| `MUSE_SESSIONS_ROOT` | host home | toolset record location |
+| `MUSE_DEBUG_CONTAINMENT` | off | `1` prints report |
+| `MUSE_ALLOW_PROJECT_HOOKS` | off | `1` runs repo hooks |
+| `MUSE_FIRST_BYTE_TIMEOUT_MS` | `900000` | first-frame wait; `0`=off |
+| `MUSE_IDLE_TIMEOUT_MS` | `180000` | silence, paused during calls; `0`=off |
+| `MUSE_IDLE_WARN_MS` | `90000` | warning after silence; `0`=off |
+| `MUSE_TOOL_CEILING_MS` | `0` (off) | longest bridged call |
+| `MUSE_RETRY_CAP_MS` | `600000` | max retry extension |
+| `MUSE_ALLOWANCE_WARN_PERCENT` | `90` | warn once per window at/above; `0`=off |
+| `MUSE_HOST_SESSION_LOG` | on | `0`/`false`/`off` disables log; beats the option |
 
-`NODE_EXTRA_CA_CERTS` is inherited by the host child process, so a corporate CA
-works when set for opencode.
+`NODE_EXTRA_CA_CERTS` passes to the host child, so a corporate CA set for
+OpenCode works there.
 
 ## Troubleshooting
 
-- **`NpmInstallFailedError`.** Install the package in your OpenCode config
-  directory and use this file instead of the `plugins` entry:
+Run the doctor from a trusted workspace with Node 22+ (no Bun required).
+It checks the installation and shows rolling and weekly usage when available.
+
+```bash
+npx --package=@jonathand34/opencode-plugin-muse@1.5.1 -- opencode-plugin-muse-doctor
+```
+
+- `NpmInstallFailedError`: install in your config directory and load the
+  package from a local file instead:
 
   ```js
   // ~/.config/opencode/plugins/muse.js
   export { default } from "@jonathand34/opencode-plugin-muse";
   ```
 
-- **No models.** The CLI is missing or signed out; the log says
-  `model discovery failed` with the reason.
-- **The plugin seems not to load.** Two entries for one package is a trap:
-  opencode loads one instance per package name and the first wins, so a global
-  install can shadow a checkout while the log still prints `loading plugin`.
-  Drop one entry, or point `XDG_CONFIG_HOME` at a config that lists only the one
-  you want.
-- **Headless runs.** `opencode run` needs one entry for this package and
-  `steps` above 1 if the turn has anything to do. `steps` is opencode's own
-  per-agent ceiling, unset by default and enforced in its prompt loop; one step
-  is one model request, so N tool calls need N+1 steps.
-- **A turn stops responding.** A host that goes silent is ended, not waited on:
-  900 s without a first frame or 180 s of silence fails the turn, interrupts the
-  host, and the next turn resumes the same native session. A warning is logged
-  after 90 s. Each budget is tunable and `0` disables it.
-- **A denial did nothing.** A policy statement that fails validation is dropped,
-  not rejected, so check the log after editing one and prove a deny by its
-  effect. `bun run doctor` reports each dropped statement by pointer and action.
-- **Diagnosing an install.** The shipped doctor needs no checkout:
-  `npx --package=@jonathand34/opencode-plugin-muse -- opencode-plugin-muse-doctor`
-  probes the installed CLI and host the same way `bun run doctor` does (bun on
-  PATH is a prerequisite — the bin says so instead of failing silently).
+- No models: check `muse --version` and `muse login`. Look for
+  `model discovery failed` in the log.
+- Plugin not loading: two entries for one package. OpenCode loads one
+  instance per name, first wins, so a global install can shadow a
+  checkout while the log prints `loading plugin`. Keep one entry or a
+  clean `XDG_CONFIG_HOME`.
+- Headless runs: `opencode run` needs one entry, `steps` > 1. `steps` is
+  OpenCode's per-agent ceiling, unset by default. One step = one request;
+  N calls need N+1.
+- Turn stops responding: a silent host is ended: 900 s no first frame or
+  180 s silence fails the turn; next turn resumes the same native
+  session. Warning at 90 s; `0` disables each budget.
+- Denial did nothing: invalid policy statements are dropped, not
+  rejected. Check the log and prove a deny by its effect; the doctor
+  lists dropped ones by pointer and action.
 
 ## Development
 
@@ -275,25 +255,21 @@ bun run doctor           # versions, host, hooks, policies, ledger
 bash scripts/repro.sh    # rebuild and compare against the recorded hash
 ```
 
-`bun test` adds the live suites, which spawn a real `muse serve` host and need a
-logged-in CLI. The reproducible build and publish gates are in
-[docs/release.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/release.md).
+Checkout work still uses Bun, including `bun test` for live suites that
+spawn a real `muse serve` host under a logged-in CLI. Build and publish
+gates: [docs/release.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/release.md).
 
-## Credit
+## Credit and licence
 
-MIT throughout. The base is
+MIT throughout, same as upstream. Base:
 [`@rasyid_rafi/opencode-muse`](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse)
 0.1.9; [CREDITS.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/CREDITS.md)
-records the base commit, each diff, and why the differences live in
-a separate package. The effort handling follows
-[pgquiles/opencode-muse](https://github.com/pgquiles/opencode-muse); the session
-protocol is [muse-code-sdk](https://github.com/meta-models/muse-code-sdk).
+records the base commit, each diff, and why differences sit in a separate
+package. Effort handling follows
+[pgquiles/opencode-muse](https://github.com/pgquiles/opencode-muse);
+session protocol is [muse-code-sdk](https://github.com/meta-models/muse-code-sdk).
+See `LICENSE`.
 
-Best-effort maintenance by one person, no support commitment. The plugin never
-holds Muse credentials and writes one file of its own, the token ledger
-(`usage-*.jsonl` under `$XDG_STATE_HOME/opencode-muse`, mode 0600, counts only —
-no prompt text, tool output, or file contents). No telemetry.
-
-## Licence
-
-MIT, same as upstream. See `LICENSE` and [CREDITS.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/CREDITS.md).
+One maintainer provides best-effort support. The local usage ledger
+(`$XDG_STATE_HOME/opencode-muse/usage-*.jsonl`, mode 0600 on POSIX)
+excludes prompt text, tool output and file contents. The plugin sends no telemetry.

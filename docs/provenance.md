@@ -192,8 +192,17 @@ call IDs. Two independent clean builds produced the same 220 files:
 4aa37219fad474fddd3a4db6288cacb86396ebf58838dc41c29429cca92dcf4c
 ```
 
-`bash scripts/repro.sh` checks this hash for 1.5.0. The release gate
-also builds the packaged doctor and tests a clean install of the tarball.
+The 1.5.1 candidate adds an internal environment helper for Muse processes
+and changes allowance warnings and diagnostics. The provider build produces
+224 files with the same dependency versions:
+
+```text
+0d54493e846cf37ed18f794a00799523193751529958a865055015c81ffdd72d
+```
+
+`bash scripts/repro.sh` checks this hash for 1.5.1. The release gate also
+builds the doctor, installs the tarball in a clean directory, and runs
+the packaged doctor offline under Node with an empty `PATH`.
 
 Historical tree (base + patches 1-5) at `bcfabcb`, earlier record:
 

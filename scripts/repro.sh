@@ -3,9 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 1.5.0: session replacement, checkpoint and replay fidelity, system
-# instructions and bridge call identity. Earlier hashes: docs/provenance.md.
-EXPECTED=4aa37219fad474fddd3a4db6288cacb86396ebf58838dc41c29429cca92dcf4c
+# 1.5.1: Muse child environments and allowance warnings. Earlier hashes: docs/provenance.md.
+EXPECTED=0d54493e846cf37ed18f794a00799523193751529958a865055015c81ffdd72d
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 
