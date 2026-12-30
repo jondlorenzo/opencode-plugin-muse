@@ -151,6 +151,17 @@ if (typeof imported.default !== "object" && typeof imported.default !== "functio
 console.log(`${name}: default export loaded (${typeof imported.default})`);
 '
 
+echo "== packaged doctor without Bun =="
+node --input-type=module <<'NODE'
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+const doctor = "node_modules/@jonathand34/opencode-plugin-muse/bin/opencode-plugin-muse-doctor.mjs";
+const report = JSON.parse(execFileSync(process.execPath, [doctor, "--offline", "--no-strict", "--json"], {
+  env: { ...process.env, PATH: "" }, encoding: "utf8",
+}));
+assert(report.checks.some(check => check.id === "versions" && check.status === "ok"));
+NODE
+
 echo "== diff check =="
 cd "$ROOT"
 git diff --check

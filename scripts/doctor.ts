@@ -22,7 +22,11 @@ import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkAllowance, parseAllowance } from "../src/allowance.js";
+import {
+  ALLOWANCE_WARN_PERCENT,
+  parseAllowance,
+  type AllowanceUsage,
+} from "../src/allowance.js";
 import {
   canonicalRoot,
   forgetHookTrust,
@@ -48,8 +52,9 @@ import { packageVersion } from "../src/version.js";
  * wins, so both layouts read their own.
  */
 function packageRoot(): string {
-  const oneUp = join(import.meta.dir, "..");
-  return existsSync(join(oneUp, "package.json")) ? oneUp : join(import.meta.dir, "..", "..");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const oneUp = join(here, "..");
+  return existsSync(join(oneUp, "package.json")) ? oneUp : join(here, "..", "..");
 }
 
 type Status = "ok" | "warn" | "fail" | "skipped";
@@ -592,6 +597,27 @@ export function pdfTextRow(env: NodeJS.ProcessEnv): Check {
   };
 }
 
+function describeAllowanceWindow(label: string, window: AllowanceUsage["window"]): string {
+  if (window === null) return `${label} unknown`;
+  const reset = window.resetsAtMs === null ? null : new Date(window.resetsAtMs).toJSON();
+  return `${label} ${window.usedPercent}% used, resets ${reset ?? "unknown"}`;
+}
+
+/** Report both windows without creating a new TUI warning from the diagnostic. */
+export function allowanceRow(usage: AllowanceUsage | null): Check {
+  if (usage === null) {
+    return { id: "allowance", status: "skipped", detail: "no usage observation" };
+  }
+  const warn = [usage.window, usage.weekly].some(
+    (window) => window !== null && window.usedPercent >= ALLOWANCE_WARN_PERCENT,
+  );
+  return {
+    id: "allowance",
+    status: warn ? "warn" : "ok",
+    detail: `tier ${usage.tier ?? "unknown"}, ${describeAllowanceWindow("window", usage.window)}; ${describeAllowanceWindow("weekly", usage.weekly)}`,
+  };
+}
+
 function containment(env: NodeJS.ProcessEnv): Check {
   const on = (name: string): string => {
     const value = env[name]?.trim();
@@ -754,7 +780,7 @@ export function exitCode(checks: readonly Check[], gate: Gate): number {
   return discarded || dropped ? 1 : 0;
 }
 
-async function main(): Promise<number> {
+export async function main(): Promise<number> {
   const options = parseArgs(process.argv.slice(2));
   const env = process.env;
   const root = process.cwd();
@@ -869,23 +895,7 @@ async function main(): Promise<number> {
       trust.refusal = refusal === null ? null : redact(refusal);
       report.checks.push(hooksRow(probe.hooks, refusal, trust.accepted, trust.handlers));
     }
-    const usage = parseAllowance(probe.usage);
-    if (usage === null) {
-      report.checks.push({ id: "allowance", status: "skipped", detail: "no usage observation" });
-    } else {
-      const percent = usage.window?.usedPercent;
-      report.checks.push({
-        id: "allowance",
-        status: percent !== undefined && percent >= 90 ? "warn" : "ok",
-        detail:
-          percent === undefined
-            ? `tier ${usage.tier ?? "unknown"}: no window reported`
-            : `tier ${usage.tier ?? "unknown"}, window ${percent}% used, resets ${usage.window?.resetsAtMs === null || usage.window?.resetsAtMs === undefined ? "unknown" : new Date(usage.window.resetsAtMs).toISOString()}`,
-      });
-      // The warning path itself is exercised, so the doctor and the plugin
-      // agree on when a user is told; the doctor logs nothing itself.
-      await checkAllowance({ read: async () => probe.usage }, env, () => undefined);
-    }
+    report.checks.push(allowanceRow(parseAllowance(probe.usage)));
   }
 
   if (trust.file !== null) {
@@ -917,5 +927,5 @@ async function main(): Promise<number> {
   });
 }
 
-// Guarded so a test can import the rows without running the doctor.
+// Only the development command runs this file directly. The Node bin calls main().
 if (import.meta.main) process.exitCode = await main();
