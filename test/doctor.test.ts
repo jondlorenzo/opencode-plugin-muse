@@ -12,11 +12,11 @@ import {
 import { parseAllowance, type AllowanceUsage } from "../src/allowance.js";
 import {
   allowanceRow,
+  cliAllowance,
   configDiagnostics,
   configRow,
   exitCode,
   hooksRow,
-  main,
   pdfTextRow,
   PLUGIN_HOOK_LIMITATION,
   pluginRow,
@@ -184,8 +184,13 @@ describe("the allowance row", () => {
     tier: string | null = "pro",
   ): AllowanceUsage => ({ observedAtMs: null, tier, window, weekly });
 
-  test("the entry point is exported for the shipped bin, without running on import", () => {
-    expect(typeof main).toBe("function");
+  test("a fresh host can use the CLI allowance envelope without surfacing raw fields", () => {
+    const raw = JSON.stringify({ allowance: { weekly: { usedPercent: 42 } }, hint: "private" });
+    const check = allowanceRow(cliAllowance(raw));
+    expect(check.detail).toContain("weekly 42% used");
+    expect(check.detail).not.toContain("private");
+    expect(cliAllowance("invalid")).toBeNull();
+    expect(cliAllowance('{"allowance":null}')).toBeNull();
   });
 
   test("rolling only names the window and reads the weekly as unknown", () => {
@@ -330,6 +335,15 @@ describe("doctor trust flags", () => {
 describe("the plugins row", () => {
   const PKG = "@jonathand34/opencode-plugin-muse";
   const config = (path: string, plugins: unknown[]) => ({ type: "document", path, info: { plugins } });
+
+  test("a packaged doctor never recommends the npx cache as a plugin path", () => {
+    const root = join(tmpdir(), "_npx", "id", "node_modules", PKG);
+    const configured = pluginRow([config("config.json", [`${PKG}@1.2.3`])], root, PKG);
+    expect(configured.status).toBe("ok");
+    expect(configured.detail).toContain(`${PKG}@1.2.3`);
+    expect(pluginRow([], root, PKG).remediation).toContain(`opencode plugin add ${PKG}`);
+    expect(pluginRow([config("config.json", [PKG, PKG])], root, PKG).status).toBe("warn");
+  });
 
   test("a config that lists only the package warns that this checkout is not listed", () => {
     const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));

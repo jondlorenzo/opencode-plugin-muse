@@ -415,6 +415,6 @@ export function hookGateRefusal(
   return (
     `Muse would load ${what}. Hooks are commands Muse runs outside opencode's permissions, ` +
     `so this session is refused. Accept them for one run with ${PROJECT_HOOKS_ENV}=1, ` +
-    `or record ${file} as trusted with the plugin's doctor (bun run doctor --trust-hooks).`
+    `or review ${file} and run the Muse Bridge doctor with --trust-hooks to trust those handlers.`
   );
 }

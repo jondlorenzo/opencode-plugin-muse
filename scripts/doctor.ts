@@ -6,9 +6,9 @@
  * executed that was merely found on `PATH` — with two named exceptions, the
  * host CLIs this plugin is built for: `muse` for the host probe and `opencode`
  * for the plugin entries, which no other surface answers. The only writes are
- * the two explicit trust flags, and the only host interaction is a handshake
- * plus a session that is immediately left — no turn, no allowance, no model
- * call. The config rows spawn `opencode --print-logs debug config` and read this
+ * the two explicit trust flags. The doctor opens and leaves a host session
+ * without a model turn and can read usage from the CLI. The config rows
+ * spawn `opencode --print-logs debug config` and read this
  * run's own stderr, because that stream is the only place a dropped statement or
  * a rejected file is reported, and it belongs to this spawn by construction
  * (E-D64, E-D70).
@@ -40,7 +40,8 @@ import {
   trustedHandlerHashes,
   type HookRow,
 } from "../src/hooks.js";
-import { contributorModeFromEnv, MuseHost, shutdownLadder } from "../src/host.js";
+import { contributorModeFromEnv, MuseHost, resolveMuseBinFromProcess, shutdownLadder } from "../src/host.js";
+import { runMuseUsage } from "../src/login-status.js";
 import { hasSchemaDrift, hostFactsFrom } from "../src/host-facts.js";
 import { describeFilePermissions, ledgerPath, stateDirectory } from "../src/usage-ledger.js";
 import { packageVersion } from "../src/version.js";
@@ -249,6 +250,8 @@ export function pluginRow(
     return isAbsolute(expanded) ? expanded : resolve(dirname(source), expanded);
   };
   const rootReal = safeReal(root);
+  // An npx install lives in a temporary cache. Never suggest adding its path.
+  const packaged = rootReal.endsWith(sep + join("node_modules", pkgName));
   // An entry inside the checkout (a file plugin such as `dist/index.js`, or a
   // subdirectory) loads this same code through a second module URL, so it is
   // a second copy even though it is not the package root itself.
@@ -274,8 +277,10 @@ export function pluginRow(
     return {
       id: "plugins",
       status: "warn",
-      detail: `no plugins entry names ${pkgName} in any config source; the plugin will not load`,
-      remediation: `add this directory to the config the run will use: "plugins": ["${redact(root)}"]`,
+      detail: `no plugins entry names ${pkgName} in any config source; it will not load through the plugins list`,
+      remediation: packaged
+        ? `if you haven't installed it, run \`opencode plugin add ${pkgName}\``
+        : `add this directory to the config the run will use: "plugins": ["${redact(root)}"]`,
     };
   }
   const checkout = sourcesOf(false);
@@ -307,6 +312,9 @@ export function pluginRow(
   }
   if (checkout.length > 0) {
     return { id: "plugins", status: "ok", detail: `this checkout, from ${checkout}` };
+  }
+  if (packaged) {
+    return { id: "plugins", status: "ok", detail: `${redact(matches[0]!.entry)} configured in ${published}` };
   }
   return {
     id: "plugins",
@@ -673,14 +681,23 @@ function trustState(env: NodeJS.ProcessEnv, root: string): MutableHookReport {
   };
 }
 
+export function cliAllowance(stdout: string): AllowanceUsage | null {
+  try {
+    return parseAllowance(JSON.parse(stdout)?.allowance);
+  } catch {
+    return null;
+  }
+}
+
 async function probeHost(
   root: string,
   env: NodeJS.ProcessEnv,
-): Promise<{ checks: Check[]; hooks: HookRow[] | null; usage: unknown }> {
+): Promise<{ checks: Check[]; hooks: HookRow[] | null; usage: AllowanceUsage | null }> {
   const checks: Check[] = [];
+  const { command: museBin } = resolveMuseBinFromProcess(process.platform, env);
   let host: MuseHost | undefined;
   try {
-    host = await MuseHost.spawn({ cwd: root, trustWorkspace: true });
+    host = await MuseHost.spawn({ museBin, cwd: root, trustWorkspace: true });
   } catch (error) {
     checks.push({
       id: "host",
@@ -701,11 +718,13 @@ async function probeHost(
         : {}),
     });
 
-    let usage: unknown = null;
-    try {
-      usage = await host.connection.request("usage/read", {});
-    } catch {
-      // An older host without the method leaves the allowance row skipped.
+    // A new serve process may have no observation yet. Use the same bounded
+    // CLI request as the login probe, only when the online doctor needs it.
+    const cached = await host.connection.request("usage/read", {}).catch(() => null);
+    let usage = parseAllowance(cached);
+    if (!usage) {
+      const result = await runMuseUsage(museBin, { env });
+      if (result.code === 0) usage = cliAllowance(result.stdout);
     }
 
     const started = await host.connection.command(
@@ -895,7 +914,7 @@ export async function main(): Promise<number> {
       trust.refusal = refusal === null ? null : redact(refusal);
       report.checks.push(hooksRow(probe.hooks, refusal, trust.accepted, trust.handlers));
     }
-    report.checks.push(allowanceRow(parseAllowance(probe.usage)));
+    report.checks.push(allowanceRow(probe.usage));
   }
 
   if (trust.file !== null) {
