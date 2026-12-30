@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
 import { MuseHarnessAdapter } from "../src/adapter.js";
-import { fingerprintTranscript } from "../src/fingerprint.js";
+import { fingerprintCompactionOutput, fingerprintTranscript } from "../src/fingerprint.js";
 import { HEADERS, MuseLanguageModel } from "../src/language-model.js";
 import { pendingUserTurns, trailingUserRunStart } from "../src/prompt.js";
 import { MuseHarnessSession, type SessionHost } from "../src/session.js";
@@ -147,6 +147,42 @@ describe("agent switch deltas", () => {
       await registry.closeAll();
     });
   }
+
+  test("idle retirement preserves a pending native checkpoint but a later rewind cannot reuse it", async () => {
+    const previous = process.env.MUSE_NATIVE_HISTORY;
+    process.env.MUSE_NATIVE_HISTORY = "1";
+    const commands: RecordedCommand[] = [], sessions: MuseHarnessSession[] = [], opens: RecordedOpen[] = [];
+    const values = new Map<string, string>();
+    const adapter = build(commands, sessions, true, opens);
+    adapter.close = async () => {};
+    const registry = new MuseSessionRegistry(adapter, {
+      get: async key => values.get(key),
+      set: async (key, value) => { values.set(key, value); },
+    }, undefined, 20);
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, registry, "muse");
+    const digest = "Conversation digest (opencode-owned history):\n\nUser: earlier";
+    const fingerprint = fingerprintCompactionOutput(digest);
+    try {
+      await model.doStream(request([user("earlier")], ""));
+      completeTurn(sessions[0]!);
+      await registry.recordCompaction("oc", fingerprint);
+      registry.markNativeCompaction("oc", { fingerprint, windowMessages: 1 });
+      await waitFor(() => !registry.peek("oc"));
+      await model.doStream(request([user(digest), user("next")], ""));
+      expect(opens[1]?.resumeSessionId).toBe("native-0");
+      expect(turnText(commands, 1)).toBe("next");
+      completeTurn(sessions[1]!);
+      await waitFor(() => !registry.peek("oc"));
+      await model.doStream(request([user(digest), user("replacement")], ""));
+      expect(opens).toHaveLength(3);
+      expect(opens[2]?.resumeSessionId).toBeUndefined();
+      expect(turnText(commands, 2)).toContain("replacement");
+    } finally {
+      if (previous === undefined) delete process.env.MUSE_NATIVE_HISTORY;
+      else process.env.MUSE_NATIVE_HISTORY = previous;
+      await registry.shutdown();
+    }
+  });
 
   test("a rewind never offers the stopped id, even when it could resume", async () => {
     const commands: RecordedCommand[] = [];

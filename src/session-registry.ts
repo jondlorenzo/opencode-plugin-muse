@@ -1,4 +1,4 @@
-import type { LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
+import type { LanguageModelV3Prompt, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
 import type { HarnessEvent, HarnessFailure, HarnessToolBridge, HarnessToolResult } from "./contract/index.js";
 import type { LanguageAdapter, LanguageSession } from "./language.js";
 import type { Action, Level, RenderMemory } from "./render-plan.js";
@@ -6,7 +6,7 @@ import type { HistoryInput } from "./history.js";
 import { bounded, type HistoryCompactedEvent } from "./session.js";
 import type { TruncationKind } from "./transcript.js";
 import { StreamConverter } from "./convert.js";
-import { firstDivergence, sha256 } from "./fingerprint.js";
+import { firstDivergence, promptContainsCompactionFingerprint, sha256 } from "./fingerprint.js";
 import { openJournal, type Journal, type JournalCall } from "./journal.js";
 import { appendLedgerRow, appendUsage, type HistoryRow } from "./usage-ledger.js";
 import {
@@ -45,6 +45,7 @@ export interface SessionStore {
 
 interface OpenHistory {
   readonly fingerprints?: readonly string[];
+  readonly nativeWindow?: LanguageModelV3Prompt;
   readonly replace?: LiveSession;
 }
 
@@ -1511,13 +1512,18 @@ export class MuseSessionRegistry {
     const stored = own ? await this.store?.get(`${key}:preamble`) : undefined;
     // Check cold rewinds before session/resume. A digest appearing somewhere
     // in a divergent prompt does not prove that the rest of it is unchanged.
+    // An idle close between the hook and the next user message must preserve
+    // the hook's one-use checkpoint. An older digest alone never qualifies.
+    const marker = this.nativeCompactions.get(openCodeSessionId);
+    const checkpoint = marker && history?.nativeWindow && compactions.includes(marker.fingerprint) &&
+      promptContainsCompactionFingerprint(history.nativeWindow, marker.fingerprint);
     const coldRewrite = own && history?.fingerprints && (
-      transcript.length === 0 || firstDivergence(transcript, history.fingerprints) !== -1 ||
+      transcript.length === 0 || (!checkpoint && firstDivergence(transcript, history.fingerprints) !== -1) ||
       (stored && !developerPrompt?.trim()) ||
       (stored === "native" && this.promptDeliveryValue !== "pass")
     );
     const retired = history?.replace?.muse.nativeSessionId ??
-      (coldRewrite || this.rebuild.has(openCodeSessionId) ? own : undefined);
+      (coldRewrite || (!checkpoint && this.rebuild.has(openCodeSessionId)) ? own : undefined);
     if (retired !== undefined) {
       // stop:true cancels work; the host can still resume a stopped session.
       // Invalidate durably before leave, inside the same per-id open chain.

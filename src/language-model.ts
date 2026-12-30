@@ -283,7 +283,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
       this.modelId,
       sessionTools,
       preamble,
-      { fingerprints },
+      { fingerprints, ...(nativeHistoryEnabled() ? { nativeWindow: options.prompt } : {}) },
     );
     // A call the journal left unresolved is either answered by a result the
     // incoming prompt already carries (mark it done, keep no content) or
