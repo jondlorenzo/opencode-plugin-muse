@@ -2,8 +2,8 @@
 
 ## What was verified
 
-The published npm tarball for `@rasyid_rafi/opencode-muse@0.1.9` is reproduced
-byte for byte by the base tree recorded below plus patches 1 and 2.
+The base tree recorded below plus patches 1 and 2 reproduces the source
+and build output in the npm package `@rasyid_rafi/opencode-muse@0.1.9`.
 
 1. `src/` from the base tree plus patches 1 and 2 is identical to the `src/`
    shipped in the published tarball: 21 files, zero differences.
@@ -11,10 +11,12 @@ byte for byte by the base tree recorded below plus patches 1 and 2.
    the published `dist/`: 84 files, zero differences.
 3. The two patch files in `evidence/` regenerate the patched files from upstream's.
 
-This repository's current tree adds patch 3 (containment), patch 4
-(harness-owned context), and patch 5 (effort, prompt, and rewritten-history
-boundaries). Its build is recorded separately below; the 0.1.9 identity check
-above applies to the tree before those patches.
+Commit `8756059` is the comparison point for 0.1.9. Patches 3 through 5
+record early Muse Bridge work on containment, context and reasoning
+effort. Development continued after those patches. By `v1.5.1`, `src/`
+contained 35 additional TypeScript files and changes to all 21 inherited
+files. To inspect the changes, run `git diff --stat 8756059 v1.5.1 -- src`.
+See [CREDITS.md](../CREDITS.md) for the origins of individual components.
 
 ## Canonical build hash
 
@@ -192,7 +194,7 @@ call IDs. Two independent clean builds produced the same 220 files:
 4aa37219fad474fddd3a4db6288cacb86396ebf58838dc41c29429cca92dcf4c
 ```
 
-The 1.5.1 candidate adds an internal environment helper for Muse processes
+The 1.5.1 release adds an internal environment helper for Muse processes
 and changes allowance warnings and diagnostics. The provider build produces
 224 files with the same dependency versions:
 
@@ -200,7 +202,15 @@ and changes allowance warnings and diagnostics. The provider build produces
 0d54493e846cf37ed18f794a00799523193751529958a865055015c81ffdd72d
 ```
 
-`bash scripts/repro.sh` checks this hash for 1.5.1. The release gate also
+The 1.5.2 Ember 1.1 display name change preserves the `muse` provider ID,
+`Muse Agent` provider name and `muse-ember-1.1` model ID. The provider
+build still produces 224 files:
+
+```text
+15b83280a1e1dd44c803bca1260afdd1c2daf4bf6842dbfa6365ac0b4ee3d391
+```
+
+`bash scripts/repro.sh` checks this hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.
 
@@ -257,7 +267,7 @@ public commit carries the published source as-is.
 
 With those two applied, `src/` matches what users run from 0.1.9.
 
-Patch 3 is this repository's own change and is not in any published tarball:
+Patch 3 introduced Muse Bridge's private configuration after the 0.1.9 baseline:
 
 - `src/host-config.ts` (new): writes a private `settings.json` and links `auth.json`
   into it, so `muse serve` starts with `run.toolset` pinned to the bridge, a short
@@ -272,7 +282,7 @@ Patch 3 is this repository's own change and is not in any published tarball:
 - `src/language-model.ts`, `src/index.ts`: pass the step's tools through and export the
   new module.
 
-Patch 4 makes opencode own the context around the model and is part of this release:
+Patch 4 moved more of the model's context management into OpenCode:
 
 - `src/host-config.ts`: turns Muse's skills, observer reminders, workflow triggers,
   context-usage message, context slimming, and foreign personal skills off, using the

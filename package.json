@@ -1,7 +1,7 @@
 {
   "name": "@jonathand34/opencode-plugin-muse",
-  "version": "1.5.1",
-  "description": "Use your Muse Code subscription in OpenCode V2. Run Muse Ember through the signed-in Muse CLI without an API key. Fork of @rasyid_rafi/opencode-muse.",
+  "version": "1.5.2",
+  "description": "Use your Muse Code subscription in OpenCode v2. Run Muse Ember as your main model or for subagents through the signed-in Muse CLI. No API key required.",
   "license": "MIT",
   "homepage": "https://github.com/jondlorenzo/opencode-plugin-muse#readme",
   "repository": {

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.2
+
+- The model picker shows **Muse Ember 1.1** under **Muse Agent**.
+  Existing `muse/muse-ember-1.1` settings keep working.
+- The setup guide shows how to use Ember for `general` and `explore`
+  while keeping your main model, and how to choose automatic updates
+  or an exact version.
+- The comparison guide covers sign-in and tool execution across six
+  integrations. The credits distinguish inherited code from features
+  developed in Muse Bridge and include both upstream MIT notices.
+
 ## 1.5.1
 
 - Muse Bridge removes `META_API_KEY` from the environment of every Muse
