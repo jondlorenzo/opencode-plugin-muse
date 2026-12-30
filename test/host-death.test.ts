@@ -86,6 +86,31 @@ describe("Location host lifetime", () => {
     await expect(registry.get("oc", "/tmp")).rejects.toThrow("disposed");
   });
 
+  test("a Location reload cancels a silent one-off and releases its bridge", async () => {
+    let started!: () => void;
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    let closes = 0;
+    const registry = new MuseSessionRegistry({
+      openSession: async () => ({
+        subscribe: async function* () { await new Promise(() => {}); },
+        startTurn: async () => { started(); },
+        close: async () => { closes++; },
+      }),
+      close: async () => {},
+    } as unknown as MuseHarnessAdapter);
+    const cancel = new AbortController();
+    const result = registry.runOnce("/tmp", [], cancel.signal).then(() => "completed", () => "rejected");
+    try {
+      await ready;
+      await registry.shutdown();
+      expect(await Promise.race([result, Bun.sleep(100).then(() => "pending")])).toBe("rejected");
+      expect(closes).toBe(1);
+    } finally {
+      cancel.abort();
+      await result;
+    }
+  });
+
   test("a rejected utility start releases its session", async () => {
     let closes = 0;
     const registry = new MuseSessionRegistry({

@@ -266,6 +266,7 @@ export class LiveSession {
   private queue: LanguageModelV3StreamPart[] = [];
   private turnActive = false;
   private currentTurnId: string | null = null;
+  private lastTerminalId: string | null = null;
   private stepAborted = false;
   private stepEnded = false;
   private lastPromptLength = 0;
@@ -642,6 +643,8 @@ export class LiveSession {
   }
 
   setActiveTurn(value: boolean, turnId?: string): void {
+    // A terminal can arrive before the acknowledgement of the same start.
+    if (value && turnId === this.lastTerminalId) return;
     // A new turn starts a new tool-call count.
     if (value && !this.turnActive) this.turnToolCalls = 0;
     this.turnActive = value;
@@ -695,6 +698,7 @@ export class LiveSession {
           this.stepServedModel = this.muse.servedModelForTurn(
             event.turn.nativeRef.id ?? event.turn.id,
           );
+          this.lastTerminalId = event.turn.id;
           this.setActiveTurn(false);
           if (event.turn.status === "failed") {
             this.terminalError = new Error(event.failure?.message ?? "Muse turn failed");
@@ -1199,7 +1203,7 @@ export class MuseSessionRegistry {
   private uses = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private retiring: Promise<void> | undefined;
-  private stopped = false;
+  private readonly lifetime = new AbortController();
   private readonly rebuild = new Set<string>();
 
   constructor(
@@ -1229,7 +1233,7 @@ export class MuseSessionRegistry {
     clearTimeout(this.idleTimer);
     try {
       await this.retiring;
-      if (this.stopped) throw new Error("Muse Location disposed");
+      this.lifetime.signal.throwIfAborted();
       return await work();
     } finally {
       this.uses--;
@@ -1238,10 +1242,10 @@ export class MuseSessionRegistry {
   }
 
   private armIdle(): void {
-    if (this.stopped || this.retiring || this.uses || !this.adapter.close) return;
+    if (this.lifetime.signal.aborted || this.retiring || this.uses || !this.adapter.close) return;
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      if (this.stopped || this.uses) return;
+      if (this.lifetime.signal.aborted || this.uses) return;
       if (this.getChains.size || [...this.sessions.values()].some(s => s.hasActiveTurn || s.pendingCount())) {
         this.armIdle();
         return;
@@ -1271,7 +1275,7 @@ export class MuseSessionRegistry {
   }
 
   async shutdown(): Promise<void> {
-    this.stopped = true;
+    this.lifetime.abort(new Error("Muse Location disposed"));
     clearTimeout(this.idleTimer);
     await this.retiring;
     try {
@@ -1473,7 +1477,7 @@ export class MuseSessionRegistry {
     history?: OpenHistory,
   ): Promise<LiveSession> {
     if (this.retiring) await this.retiring;
-    if (this.stopped) throw new Error("Muse Location disposed");
+    this.lifetime.signal.throwIfAborted();
     const existing = this.sessions.get(openCodeSessionId);
     if (history?.replace && existing !== history.replace) {
       throw new Error("Muse session changed during history replacement");
@@ -1690,7 +1694,9 @@ export class MuseSessionRegistry {
     model?: string,
     developerPrompt?: string,
   ): Promise<{ text: string; usage: Usage }> {
-    signal?.throwIfAborted();
+    // One-offs aren't in sessions, so closeAll cannot settle their streams.
+    signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+    signal.throwIfAborted();
     // Muse's wildcard toolset cannot resolve an empty bridge (measured live:
     // "invalid run configuration: unknown tool `mcp__opencode__*`"), which
     // broke every tool-less one-off, probe included. Register one inert tool
@@ -1720,7 +1726,7 @@ export class MuseSessionRegistry {
     });
     const events: HarnessEvent[] = [];
     try {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       await bounded(Promise.all([
         (async () => {
           for await (const event of session.subscribe()) {
