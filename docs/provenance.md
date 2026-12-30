@@ -215,10 +215,11 @@ Location registration, discovery, idle shutdown and cleanup. `e26c9b1`
 reduces history reads and `ad461ce` isolates audio inputs and labels.
 `2a39e03` handles early completions and reload cancellation. `0607ba4`
 keeps a pending compaction checkpoint across retirement. `0b57da0`
-distinguishes discovery and inference hosts in diagnostics.
+distinguishes discovery and inference hosts in diagnostics. `8470c96`
+keeps discovery open while the allowance check finishes or times out.
 
 ```text
-11189d45fed72bfa2c707a778452601550c9780f651fe234bddc1f196ebb6718
+b6b7e15effe729b364d4c36bdf5c32b52d9a0b886f82765de3f2433d2f62e9b8
 ```
 
 `bash scripts/repro.sh` checks the 1.6.0 hash. The release gate also

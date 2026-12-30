@@ -12,7 +12,9 @@ effect of opening more directories and leaving the server idle. See the
 [1.6.0 results](compatibility.md#160-host-lifetime).
 
 `check:offline` now runs server setup with two Locations, a duplicate
-entry, a cold catalog, a reload and a registration failure. It checks
+entry, a cold catalog, a reload and a registration failure. A delayed
+allowance warning must arrive before discovery closes. A stalled read
+gets 500 ms per discovery attempt while the catalog loads. The suite checks
 retirement during admission, a running turn, a pending tool and a reopen
 that arrives during shutdown. It also covers a completion before the
 start acknowledgment, a reload during a one-off request, and a rewind
