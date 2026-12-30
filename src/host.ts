@@ -10,6 +10,7 @@ import {
   type ProcessExit,
   type SpawnedMspConnection,
 } from "@muse-code/sdk";
+import { envWithoutMetaApiKey } from "./child-env.js";
 import { packageVersion } from "./version.js";
 
 /** Suffix Muse appends to a model id to select its contributor variant. */
@@ -497,7 +498,8 @@ export class MuseHost {
       command: options.museBin ?? "muse",
       args,
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-      ...(options.env === undefined ? {} : { env: options.env }),
+      // Omitting env would let the SDK inherit the parent's API key.
+      env: envWithoutMetaApiKey(options.env),
       ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
       ...(options.shutdownTimeoutMs === undefined
         ? {}

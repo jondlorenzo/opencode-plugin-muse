@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnMspConnection, type SpawnedMspConnection } from "@muse-code/sdk";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MuseHost } from "../src/host.js";
+import { pathToFileURL } from "node:url";
+import { MuseHost } from "../src/host.js";
+import { envWithoutMetaApiKey } from "../src/child-env.js";
 
 /**
  * The seam across a real process boundary, against `fixtures/fake-msp-host.mjs`.
@@ -91,6 +93,36 @@ afterEach(async () => {
 });
 
 describe("the process behind the seam", () => {
+  test("a Muse environment preserves other settings and leaves the caller's keys alone", () => {
+    const env = Object.freeze({ META_API_KEY: "stub", Meta_Api_Key: "stub", NODE_EXTRA_CA_CERTS: "ca.pem" });
+    expect(envWithoutMetaApiKey(env)).toEqual({ NODE_EXTRA_CA_CERTS: "ca.pem" });
+  });
+
+  test("MuseHost strips inherited and explicit API keys before starting serve", async () => {
+    // `node serve` loads a local entry file on every platform, without a shell shim.
+    const cwd = scratchDir();
+    writeFileSync(join(cwd, "serve"), `
+      if (Object.keys(process.env).some(k => k.toUpperCase() === "META_API_KEY")) process.exit(1);
+      import(${JSON.stringify(pathToFileURL(FIXTURE).href)});
+    `);
+    const previous = process.env.META_API_KEY;
+    process.env.META_API_KEY = "test-only";
+    try {
+      for (const options of [{ preset: "empty" }, { env: { ...process.env, Meta_Api_Key: "stub" } }]) {
+        const host = await MuseHost.spawn({ museBin: HOST_RUNTIME, cwd, ...options });
+        try {
+          expect(host.initializeResult.serverInfo.name).toBe("fixture");
+          expect(process.env.META_API_KEY).toBe("test-only");
+        } finally {
+          await host.close();
+        }
+      }
+    } finally {
+      if (previous === undefined) delete process.env.META_API_KEY;
+      else process.env.META_API_KEY = previous;
+    }
+  });
+
   // E34 run 45302325853: this test passes on POSIX, but on Windows the SDK's
   // transport `closed` promise does not settle after the fixture has already
   // closed stdout. E42 run 45315205129 measured the distinction: `closed` was
@@ -153,11 +185,7 @@ describe("the process behind the seam", () => {
       const previous = process.env.NODE_EXTRA_CA_CERTS;
       process.env.NODE_EXTRA_CA_CERTS = caFile;
       try {
-        // The exact call `MuseHost.spawn` makes, with `env` omitted: the SDK
-        // drops the key from the spawn options entirely (`host.ts` forwards it
-        // only when the caller set one), so this is inheritance or nothing.
-        // Not through `MuseHost` itself: it runs `<museBin> serve <args>`, and
-        // the fixture is the whole program here, not a subcommand of one.
+        // Exercise the SDK's default environment separately from MuseHost.
         const connection = await spawnMspConnection({
           command: HOST_RUNTIME,
           args: [FIXTURE],

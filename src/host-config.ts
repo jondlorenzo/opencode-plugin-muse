@@ -12,6 +12,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
+import { envWithoutMetaApiKey } from "./child-env.js";
 
 /**
  * A private Muse config dir for one host process.
@@ -317,8 +318,7 @@ export async function collectSkillsOffReport(
   const root = mkdtempSync(join(tmpdir(), "opencode-muse-skills-"));
   const xdg = join(root, "config");
   mkdirSync(join(xdg, "muse"), { recursive: true, mode: 0o700 });
-  const clean: NodeJS.ProcessEnv = { ...env };
-  delete clean.META_API_KEY;
+  const clean = envWithoutMetaApiKey(env);
   delete clean.MUSE_CONTRIBUTOR_MODE;
   try {
     const { stdout } = await execFileAsync(museBin, ["skills", "list", "--json"], {

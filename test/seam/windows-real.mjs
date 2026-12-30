@@ -5,7 +5,7 @@
  * expects, and whether that binary is spawnable. E16c asks whether the plugin's
  * own `close()` reaps the process tree a real `muse serve` builds.
  *
- * No credential is involved, and none is wanted: `src/host-config.ts` deletes
+ * No credential is involved, and none is wanted: MuseHost removes
  * `META_API_KEY` from the child environment, so a key would test a path the
  * plugin does not ship. The handshake below stays local to the host process; a
  * model turn needs the user's browser login, which has no place on a runner.

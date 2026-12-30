@@ -170,9 +170,9 @@ not parity, and no Windows desktop claim. No further round is reserved for it.
 
 A hosted Windows runner cannot stand in for a desktop: it cannot answer UAC or
 SmartScreen, cannot complete the interactive sign-in, and has no subscription
-credential to spend a turn with (`muse auth` stores provider keys, and
-`src/host-config.ts` deletes `META_API_KEY` from the child environment, so a key
-would test a route the plugin does not ship — round 23, E16b withdrawn). An
+credential to spend a turn with. A key would test API access instead of
+subscription access (round 23, E16b withdrawn). As of 1.5.1 the plugin
+removes `META_API_KEY` before starting Muse. An
 owner-supplied signed-in Windows 11 machine, one hour, with the doctor and one
 turn, would reopen the row and settle the desktop questions. Until then, the
 claim stays best-effort and no desktop support is promised.

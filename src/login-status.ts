@@ -18,6 +18,7 @@
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { envWithoutMetaApiKey } from "./child-env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -77,7 +78,8 @@ export async function probeMuseLogin(
   museBin: string,
   options: MuseProbeOptions = {},
 ): Promise<MuseLoginVerdict> {
-  const { env = process.env, timeoutMs = LOGIN_PROBE_TIMEOUT_MS, signal } = options;
+  const { timeoutMs = LOGIN_PROBE_TIMEOUT_MS, signal } = options;
+  const env = envWithoutMetaApiKey(options.env);
   try {
     const { stdout } = await execFileAsync(museBin, [...MUSE_USAGE_ARGS], {
       env: { ...env, MUSE_NO_AUTO_UPDATE: "1" },
