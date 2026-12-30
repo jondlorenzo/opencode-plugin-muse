@@ -83,14 +83,8 @@ const flagged = Object.entries(report?.vulnerabilities ?? {})
   .map(([name]) => name);
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const direct = new Set(Object.keys(pkg.dependencies ?? {}));
-// Waiver (accepted 2026-12-09, review by 2027-02-28): high/critical confined
-// to the @opencode/plugin -> @opencode/util transitive chain. Upstream 2.4.6
-// pins cross-spawn 7.0.6 and tar 7.5.x, flagged by GHSA-ghv9-86vm-4v8m et al.
-// with fixAvailable=false. This plugin imports only Plugin/Model/Provider
-// values from the SDK and never invokes util's spawn/install/extract paths;
-// the cross-spawn advisories are Windows batch-file injection (this plugin
-// is Linux/macOS-tested, Windows best-effort). Direct dependencies are never
-// waived. See docs/release.md, Dependency gate.
+// Existing @opencode/plugin -> @opencode/util exception, review by 2027-02-28.
+// See docs/release.md, Dependency gate, for the packed-install review.
 const waivedChain = new Set([
   "@jonathand34/opencode-plugin-muse",
   "@opencode/plugin",
@@ -150,6 +144,17 @@ if (typeof imported.default !== "object" && typeof imported.default !== "functio
 }
 console.log(`${name}: default export loaded (${typeof imported.default})`);
 '
+
+echo "== packaged doctor without Bun =="
+node --input-type=module <<'NODE'
+import { execFileSync } from "node:child_process";
+import assert from "node:assert/strict";
+const doctor = "node_modules/@jonathand34/opencode-plugin-muse/bin/opencode-plugin-muse-doctor.mjs";
+const report = JSON.parse(execFileSync(process.execPath, [doctor, "--offline", "--no-strict", "--json"], {
+  env: { ...process.env, PATH: "" }, encoding: "utf8",
+}));
+assert(report.checks.some(check => check.id === "versions" && check.status === "ok"));
+NODE
 
 echo "== diff check =="
 cd "$ROOT"

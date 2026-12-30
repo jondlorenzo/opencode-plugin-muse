@@ -4,6 +4,7 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodeBase64Data, formatBytes } from "./attachments.js";
+import { envWithoutMetaApiKey } from "./child-env.js";
 import { audioTranscriptionEnabled } from "./flags.js";
 import { resolveMuseBinFromProcess } from "./host.js";
 
@@ -158,7 +159,7 @@ function runTranscriber(
     let child;
     try {
       child = spawn(command, ["voice", "transcribe", path], {
-        env: { ...process.env, MUSE_CONTRIBUTOR_MODE: "off" },
+        env: { ...envWithoutMetaApiKey(), MUSE_CONTRIBUTOR_MODE: "off" },
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch {

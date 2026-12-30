@@ -393,7 +393,7 @@ export const MusePlugin = Plugin.define({
       const outcome = await claim.outcome;
       if (outcome !== "active") throw new Error(outcome.refused);
       console.warn(
-        "[opencode-muse] duplicate plugin load suppressed (a second plugins entry loaded this package again); remove the extra entry — `bun run doctor` names it",
+        "[opencode-muse] duplicate plugin load suppressed. Run the Muse Bridge doctor to find the extra plugins entry and remove it.",
       );
       return async () => {};
     }

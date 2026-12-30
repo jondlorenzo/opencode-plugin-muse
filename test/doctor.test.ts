@@ -9,7 +9,10 @@ import {
   hooksFilePath,
   hooksFileTrusted,
 } from "../src/hooks.js";
+import { parseAllowance, type AllowanceUsage } from "../src/allowance.js";
 import {
+  allowanceRow,
+  cliAllowance,
   configDiagnostics,
   configRow,
   exitCode,
@@ -172,6 +175,97 @@ describe("the hooks row", () => {
   });
 });
 
+describe("the allowance row", () => {
+  const RESET = Date.parse("2026-11-22T18:00:00.000Z");
+  const WEEKLY_RESET = Date.parse("2026-11-25T00:00:00.000Z");
+  const usage = (
+    window: AllowanceUsage["window"],
+    weekly: AllowanceUsage["weekly"],
+    tier: string | null = "pro",
+  ): AllowanceUsage => ({ observedAtMs: null, tier, window, weekly });
+
+  test("a fresh host can use the CLI allowance envelope without surfacing raw fields", () => {
+    const raw = JSON.stringify({ allowance: { weekly: { usedPercent: 42 } }, hint: "private" });
+    const check = allowanceRow(cliAllowance(raw));
+    expect(check.detail).toContain("weekly 42% used");
+    expect(check.detail).not.toContain("private");
+    expect(cliAllowance("invalid")).toBeNull();
+    expect(cliAllowance('{"allowance":null}')).toBeNull();
+  });
+
+  test("rolling only names the window and reads the weekly as unknown", () => {
+    const check = allowanceRow(usage({ usedPercent: 12, resetsAtMs: RESET }, null));
+    expect(check.id).toBe("allowance");
+    expect(check.status).toBe("ok");
+    expect(check.detail).toBe(
+      `tier pro, window 12% used, resets ${new Date(RESET).toISOString()}; weekly unknown`,
+    );
+  });
+
+  test("weekly only names the weekly window instead of reporting no window", () => {
+    const check = allowanceRow(usage(null, { usedPercent: 42, resetsAtMs: WEEKLY_RESET }));
+    expect(check.status).toBe("ok");
+    expect(check.detail).toBe(
+      `tier pro, window unknown; weekly 42% used, resets ${new Date(WEEKLY_RESET).toISOString()}`,
+    );
+    expect(check.detail).not.toContain("no window reported");
+  });
+
+  test("both windows are named, with their own resets", () => {
+    const check = allowanceRow(
+      usage({ usedPercent: 12, resetsAtMs: RESET }, { usedPercent: 42, resetsAtMs: WEEKLY_RESET }),
+    );
+    expect(check.status).toBe("ok");
+    expect(check.detail).toBe(
+      `tier pro, window 12% used, resets ${new Date(RESET).toISOString()}; weekly 42% used, resets ${new Date(WEEKLY_RESET).toISOString()}`,
+    );
+  });
+
+  test("either window at the threshold warns, and below it does not", () => {
+    expect(allowanceRow(usage(null, { usedPercent: 90, resetsAtMs: WEEKLY_RESET })).status).toBe(
+      "warn",
+    );
+    expect(allowanceRow(usage({ usedPercent: 90, resetsAtMs: RESET }, null)).status).toBe("warn");
+    expect(
+      allowanceRow(
+        usage({ usedPercent: 89, resetsAtMs: RESET }, { usedPercent: 89, resetsAtMs: WEEKLY_RESET }),
+      ).status,
+    ).toBe("ok");
+  });
+
+  test("a missing percent stays unknown, never a fabricated 0%", () => {
+    const parsed = parseAllowance({
+      usage: {
+        tier: "pro",
+        window: { resetsAtMs: RESET },
+        weekly: { usedPercent: 42, resetsAtMs: WEEKLY_RESET },
+      },
+    });
+    expect(parsed?.window).toBeNull();
+    const check = allowanceRow(parsed);
+    expect(check.status).toBe("ok");
+    expect(check.detail).toContain("window unknown");
+    expect(check.detail).toContain("weekly 42% used");
+    expect(check.detail).not.toContain("window 0%");
+  });
+
+  test("a missing reset stays unknown on either window", () => {
+    const check = allowanceRow(
+      usage({ usedPercent: 95, resetsAtMs: null }, { usedPercent: 10, resetsAtMs: null }, null),
+    );
+    expect(check.status).toBe("warn");
+    expect(check.detail).toContain("tier unknown");
+    expect(check.detail).toContain("window 95% used, resets unknown");
+    expect(check.detail).toContain("weekly 10% used, resets unknown");
+  });
+
+  test("no usage observation is skipped", () => {
+    const check = allowanceRow(null);
+    expect(check.status).toBe("skipped");
+    expect(check.detail).toBe("no usage observation");
+  });
+});
+
 describe("doctor trust flags", () => {
   test("--trust-hooks records the handlers the session gate then accepts", () => {
     const { root, state } = workspace();
@@ -241,6 +335,15 @@ describe("doctor trust flags", () => {
 describe("the plugins row", () => {
   const PKG = "@jonathand34/opencode-plugin-muse";
   const config = (path: string, plugins: unknown[]) => ({ type: "document", path, info: { plugins } });
+
+  test("a packaged doctor never recommends the npx cache as a plugin path", () => {
+    const root = join(tmpdir(), "_npx", "id", "node_modules", PKG);
+    const configured = pluginRow([config("config.json", [`${PKG}@1.2.3`])], root, PKG);
+    expect(configured.status).toBe("ok");
+    expect(configured.detail).toContain(`${PKG}@1.2.3`);
+    expect(pluginRow([], root, PKG).remediation).toContain(`opencode plugin add ${PKG}`);
+    expect(pluginRow([config("config.json", [PKG, PKG])], root, PKG).status).toBe("warn");
+  });
 
   test("a config that lists only the package warns that this checkout is not listed", () => {
     const root = mkdtempSync(join(tmpdir(), "muse-checkout-"));

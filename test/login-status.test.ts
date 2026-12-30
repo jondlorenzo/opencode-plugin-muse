@@ -64,8 +64,8 @@ describe("probeMuseLogin", () => {
   });
 
   test.skipIf(process.platform === "win32")("reads a signed-in CLI from exit 0", async () => {
-    const bin = fakeMuse("printf '{\"schemaVersion\":1}'; exit 0");
-    expect(await probeMuseLogin(bin)).toBe("signed-in");
+    const bin = fakeMuse('test -z "$META_API_KEY" && test "$MUSE_NO_AUTO_UPDATE" = 1');
+    expect(await probeMuseLogin(bin, { env: { META_API_KEY: "test-only" } })).toBe("signed-in");
   });
 
   test.skipIf(process.platform === "win32")("reads a signed-out CLI from its stderr", async () => {

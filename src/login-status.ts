@@ -18,6 +18,7 @@
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { envWithoutMetaApiKey } from "./child-env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -77,7 +78,16 @@ export async function probeMuseLogin(
   museBin: string,
   options: MuseProbeOptions = {},
 ): Promise<MuseLoginVerdict> {
-  const { env = process.env, timeoutMs = LOGIN_PROBE_TIMEOUT_MS, signal } = options;
+  return classifyMuseUsage(await runMuseUsage(museBin, options));
+}
+
+/** Shared with the online doctor. Never log the raw CLI response. */
+export async function runMuseUsage(
+  museBin: string,
+  options: MuseProbeOptions = {},
+): Promise<UsageProbeResult> {
+  const { timeoutMs = LOGIN_PROBE_TIMEOUT_MS, signal } = options;
+  const env = envWithoutMetaApiKey(options.env);
   try {
     const { stdout } = await execFileAsync(museBin, [...MUSE_USAGE_ARGS], {
       env: { ...env, MUSE_NO_AUTO_UPDATE: "1" },
@@ -87,7 +97,7 @@ export async function probeMuseLogin(
       windowsHide: true,
       ...(signal === undefined ? {} : { signal }),
     });
-    return classifyMuseUsage({ code: 0, stdout, stderr: "" });
+    return { code: 0, stdout, stderr: "" };
   } catch (error) {
     const failure = error as {
       code?: unknown;
@@ -95,13 +105,13 @@ export async function probeMuseLogin(
       stderr?: unknown;
     };
     if (typeof failure.code === "number") {
-      return classifyMuseUsage({
+      return {
         code: failure.code,
         stdout: typeof failure.stdout === "string" ? failure.stdout : "",
         stderr: typeof failure.stderr === "string" ? failure.stderr : "",
-      });
+      };
     }
     // ENOENT, EINVAL, a timeout's SIGTERM, an abort: the CLI never answered.
-    return "unknown";
+    return { code: null, stdout: "", stderr: "" };
   }
 }
