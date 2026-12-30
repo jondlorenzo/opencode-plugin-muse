@@ -83,6 +83,35 @@ const second = { role: "user", content: [{ type: "text", text: "second" }] };
 const afterFirst = [system, first, ack, call, result, second];
 
 describe("Muse compaction", () => {
+  for (const outcome of ["noop", "failed", "cancelled", "compacted", "future", "localTrim", "incomplete"]) {
+    test(`compaction lifecycle: ${outcome}`, async () => {
+      const session = MuseHarnessSession.fromNativeSession(
+        fakeHost([]), { sessionId: "oc", cwd: "/tmp" }, "native",
+      );
+      await session.startTurn({ turnId: "t1", message: { content: [{ type: "text", text: "first" }] } });
+      const turn = { turnId: "native-turn", sessionId: "native" };
+      session.handleNotification({ method: "turn/started", params: turn });
+      const item = { kind: "compaction", itemId: "c1", turnId: turn.turnId, status: "inProgress" };
+      const start = { method: "item/started", params: { item } };
+      session.handleNotification(start);
+      expect(session.compactionCount).toBe(0);
+      if (outcome !== "incomplete") {
+        const settled = {
+          ...item, status: outcome === "cancelled" ? "cancelled" : "completed",
+          ...(outcome === "localTrim" ? { outcome: "failed", localTrim: true } : { outcome }),
+        };
+        session.handleNotification({ method: "item/updated", params: { item: settled } });
+        session.handleNotification({ method: "item/completed", params: { item: settled } });
+        session.handleNotification(start);
+      }
+      session.handleNotification({ method: "turn/completed", params: { ...turn, terminal: "completed" } });
+      const unchanged = ["noop", "failed", "cancelled"].includes(outcome);
+      expect(session.compactionCount).toBe(unchanged ? 0 : 1);
+      if (outcome === "incomplete") expect(session.lastCompaction?.outcome).toBeUndefined();
+      await session.close();
+    });
+  }
+
   test("reports one history.compacted per item, including replay duplication", async () => {
     const commands: RecordedCommand[] = [];
     const session = MuseHarnessSession.fromNativeSession(
