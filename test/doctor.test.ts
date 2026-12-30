@@ -80,8 +80,7 @@ describe("doctor --json", () => {
     expect(report.hooks?.file).toBeNull();
   });
 
-  test("the pdf-text row finds pdftotext on PATH and warns without it", () => {
-    if (process.platform === "win32") return; // the fake's exec bit is POSIX
+  test.skipIf(process.platform === "win32")("the pdf-text row finds pdftotext on PATH and warns without it", () => {
     const bin = mkdtempSync(join(tmpdir(), "muse-doctor-bin-"));
     const empty = mkdtempSync(join(tmpdir(), "muse-doctor-empty-"));
     const fake = join(bin, "pdftotext");

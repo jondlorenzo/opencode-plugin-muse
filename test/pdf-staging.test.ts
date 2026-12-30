@@ -262,8 +262,7 @@ describe("PDF deterministic extraction", () => {
     return path;
   }
 
-  test("extracted text rides the turn and the staged path stays named", async () => {
-    if (process.platform === "win32") return; // the fake is a shell script
+  test.skipIf(process.platform === "win32")("extracted text rides the turn and the staged path stays named", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(ws, "printf 'codeword ZEBRA-42\\fsecond page\\n'");
@@ -291,8 +290,7 @@ describe("PDF deterministic extraction", () => {
     expect(turn?.text).toContain("codeword ZEBRA-42");
   });
 
-  test("a failing extractor keeps the staged-path pointer, no text", async () => {
-    if (process.platform === "win32") return;
+  test.skipIf(process.platform === "win32")("a failing extractor keeps the staged-path pointer, no text", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(ws, "exit 3");
@@ -313,8 +311,7 @@ describe("PDF deterministic extraction", () => {
     expect(pointer).toContain("read the file at that path with your file tools");
   });
 
-  test("empty extraction (a scanned PDF) keeps the staged-path pointer", async () => {
-    if (process.platform === "win32") return;
+  test.skipIf(process.platform === "win32")("empty extraction (a scanned PDF) keeps the staged-path pointer", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(ws, "printf '\\f\\n'");
@@ -324,8 +321,7 @@ describe("PDF deterministic extraction", () => {
     expect(pointer).not.toContain("extracted plugin-side");
   });
 
-  test("extraction past the cap is truncated and says so", async () => {
-    if (process.platform === "win32") return;
+  test.skipIf(process.platform === "win32")("extraction past the cap is truncated and says so", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(
