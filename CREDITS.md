@@ -1,49 +1,47 @@
-# Credits
+# Muse Bridge credits
 
-Muse Bridge started with the npm package
-[`@rasyid_rafi/opencode-muse`](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse)
-(MIT, "Copyright (c) 2026 The opencode-muse authors"), published by the npm user
-`rasyid_rafi`. The adapter, provider, session registry, tool bridge, and test suite come
-from that project. The first two patches reconcile the base tree with the
-published 0.1.9 tarball. Patches 3 through 5 introduced the private Muse
-configuration and changes to context handling in Muse Bridge 1.0.0.
+## Developed in Muse Bridge
 
-## Why republish
+We built the private Muse configuration to limit which tools Muse can
+see and added checks for project hooks. We also developed transcript
+replay after rewinds, local compaction summaries and recovery when a
+Muse host stops responding. New tests cover restarts and repeated
+compaction.
 
-I wanted to know what code I was running. The 0.1.9 package had no
-`repository` field or build attestation, and I couldn't verify a link
-between its npm publisher and a GitHub account. I rebuilt the package
-from a recorded tree, documented the differences, and published Muse
-Bridge with a link to its source and a build attestation.
+The `/connect` integration, allowance warnings, usage ledger and
+diagnostic command originated here. We extended the original image
+support with PDF staging, video uploads and optional audio transcription.
 
-## What changed in the fork
+## Inherited code
 
-Upstream's [0.1.9](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse/v/0.1.9)
-and [0.1.12](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse/v/0.1.12)
-both use the `empty` preset for OpenCode tools and turn Contributor
-mode off by default. In our tests with Muse CLI 1.4.23, that preset still
-left the user's Muse MCP servers available. Muse Bridge creates a private
-configuration by default and limits the tool list to the OpenCode bridge.
-The [patch record](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/provenance.md)
-describes the tests and the changes to session handling.
+Muse Bridge started from
+[`@rasyid_rafi/opencode-muse` 0.1.9](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse/v/0.1.9).
+The original implementation supplied the Muse adapter, OpenCode provider,
+session registry and MCP tool bridge. We also inherited the initial tests
+from the source repository. The original provider already used OpenCode
+tools and turned Contributor mode off by default.
 
-The containment settings come from `pi-muse-subscription`. Reasoning effort
-handling follows [pgquiles/opencode-muse](https://github.com/pgquiles/opencode-muse)
-1.1.0. That project's documented handling of `META_API_KEY` also informed
-the subscription safeguard in 1.5.1.
+The imported code included the adapter interfaces in `src/contract/`
+and the original conformance helpers in `test/harness/` from
+[`@rasyid_rafi/opencode-agent-harness-core` 0.1.0](https://www.npmjs.com/package/@rasyid_rafi/opencode-agent-harness-core/v/0.1.0).
 
-## Second upstream
+Both projects use the MIT terms in `LICENSE`. Their notices apply to
+their respective contributions:
 
-`src/contract/` and the `test/harness/` helpers ported from it come from
-[`@rasyid_rafi/opencode-agent-harness-core`](https://www.npmjs.com/package/@rasyid_rafi/opencode-agent-harness-core)
-0.1.0, same npm scope, MIT, and also without a `repository` field.
+- `opencode-muse`: Copyright (c) 2026 The opencode-muse authors
+- `opencode-agent-harness-core`: Copyright (c) 2026 The opencode-agent-harness authors
 
-## Base
+The [provenance record](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/provenance.md)
+documents the source comparison with the npm package and subsequent builds.
 
-`edb5d52f9fa6e9571cc5741bb5f3c996e63996a7` (2026-11-15T12:02:37Z, "Name contributor
-models the way models.dev does"). The base tree plus patches 1 and 2 rebuilds the 0.1.9
-tarball byte for byte. The patches and their evidence are in
-`docs/provenance.md` and `evidence/`.
+## Implementation references
 
-That commit is asserted here, not certified upstream. `docs/provenance.md` says what the
-record does and does not prove.
+- We used `pi-muse-subscription` as a reference for the settings keys
+  that disable Muse skills, reminders and workflows.
+- [pgquiles/opencode-muse 1.1.0](https://www.npmjs.com/package/opencode-muse/v/1.1.0)
+  informed the use of a request header to carry the reasoning variant.
+  Muse Bridge lets Muse choose the default effort and rejects an explicit
+  tier the model doesn't offer. The pgquiles project also documented
+  why `META_API_KEY` should be removed from Muse child processes.
+- Muse Bridge uses Meta's [Muse Code SDK](https://github.com/meta-models/muse-code-sdk)
+  to communicate with `muse serve`.

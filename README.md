@@ -62,10 +62,9 @@ In [12 Linux combinations tested with Muse Bridge 1.5.0](https://github.com/jond
 Ember recalled a ticket across a restart and read a new file value through
 OpenCode. Tests covered both minimums together and OpenCode 2.7.0 + CLI 1.5.5.
 
-- If [`@rasyid_rafi/opencode-muse`](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse/v/0.1.12)
-  already works for you, you can keep it. It defaults to the `empty` preset
-  with Contributor mode off. This fork adds a private Muse configuration
-  and changes how sessions resume.
+- Muse Bridge uses a private Muse configuration and rebuilds the session
+  from OpenCode history after a rewind. Both Muse Bridge and its upstream
+  project default to OpenCode tools with Contributor mode off.
 - Prefer Muse's own tools? [pgquiles/opencode-muse](https://www.npmjs.com/package/opencode-muse/v/1.2.0)
   uses them by default and offers an OpenCode option.
 - [opencode-muse-auth](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/README.md)
@@ -277,14 +276,10 @@ gates: [docs/release.md](https://github.com/jondlorenzo/opencode-plugin-muse/blo
 
 ## Credit and licence
 
-MIT throughout, same as upstream. Base:
-[`@rasyid_rafi/opencode-muse`](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse)
-0.1.9; [CREDITS.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/CREDITS.md)
-records the base commit, each diff, and why differences sit in a separate
-package. Effort handling follows
-[pgquiles/opencode-muse](https://github.com/pgquiles/opencode-muse);
-session protocol is [muse-code-sdk](https://github.com/meta-models/muse-code-sdk).
-See `LICENSE`.
+Muse Bridge started as a fork of
+[`@rasyid_rafi/opencode-muse` 0.1.9](https://www.npmjs.com/package/@rasyid_rafi/opencode-muse/v/0.1.9).
+See [CREDITS.md](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/CREDITS.md)
+for the original code and subsequent development, and `LICENSE` for the MIT terms.
 
 One maintainer provides best-effort support. The local usage ledger
 (`$XDG_STATE_HOME/opencode-muse/usage-*.jsonl`, mode 0600 on POSIX)
