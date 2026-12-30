@@ -50,6 +50,7 @@ import { parsePromptDelivery, promptProbeKey, type PromptDelivery } from "./prom
 import { digestCharBudget, makeCompactionDigest, makeLocalTitle, nativeCompactionResult, nativeWindowDigest } from "./meta.js";
 import { probeMuseLogin } from "./login-status.js";
 import { MUSE_INTEGRATION_ID, registerMuseIntegration } from "./registration.js";
+import { bounded } from "./session.js";
 import { MuseSessionRegistry, type SessionStore } from "./session-registry.js";
 import { claimLocation } from "./shared.js";
 import { appendLedgerRow } from "./usage-ledger.js";
@@ -386,8 +387,12 @@ async function discover(hostOptions: MuseHostOptions) {
         const refusal = strictHostRefusal(facts);
         if (refusal !== null) throw new Error(`MUSE_STRICT_HOST: ${refusal}`);
       }
-      void checkAllowance({ read: () => discovery.readUsage() });
-      models = await discovery.listModels();
+      // Keep the host alive for both replies. A stalled advisory read can
+      // cost at most half a second per attempt, including catalog time.
+      [models] = await Promise.all([
+        discovery.listModels(),
+        checkAllowance({ read: () => bounded(discovery.readUsage(), 500, undefined, "usage/read") }),
+      ]);
     } catch (error) {
       if (strictHostRequested() && strictHostRefusal(facts) !== null) {
         throw new Error(`MUSE_STRICT_HOST: ${strictHostRefusal(facts)}`, { cause: error });

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readAllowanceNotice, resetAllowanceWarning } from "../src/allowance.js";
 import { MuseHost } from "../src/host.js";
 import { HEADERS } from "../src/language-model.js";
 import { MusePlugin } from "../src/plugin.js";
@@ -16,6 +17,8 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
   const root = mkdtempSync(join(tmpdir(), "muse-locations-"));
   const original = MuseHost.spawn;
   const env = { MUSE_BIN: process.env.MUSE_BIN, MUSE_CONTAINMENT: process.env.MUSE_CONTAINMENT,
+    XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+    MUSE_ALLOWANCE_WARN_PERCENT: process.env.MUSE_ALLOWANCE_WARN_PERCENT,
     MUSE_HOST_SESSION_LOG: process.env.MUSE_HOST_SESSION_LOG,
     MUSE_PROBE_PROMPT: process.env.MUSE_PROBE_PROMPT, MUSE_PRESET: process.env.MUSE_PRESET };
   const configs: string[] = [];
@@ -24,6 +27,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
   const registered: string[] = [];
   const cold = join(root, "cold");
   const noLog = join(root, "no-log");
+  const delayed = join(root, "delayed-usage"), stalled = join(root, "stalled-usage");
   const attempts: boolean[] = [];
   const cleanups: Array<() => void | Promise<void>> = [];
   const load = async (directory: string, fail = false) => {
@@ -51,6 +55,8 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
   };
   try {
     process.env.MUSE_BIN = join(root, "no-cli");
+    process.env.XDG_STATE_HOME = root;
+    process.env.MUSE_ALLOWANCE_WARN_PERCENT = "90";
     process.env.MUSE_CONTAINMENT = "off";
     process.env.MUSE_PROBE_PROMPT = "0";
     delete process.env.MUSE_PRESET;
@@ -64,7 +70,13 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
         initializeResult: { schema: { fingerprint: "test" }, grantedCapabilities: ["sessionMcp"] },
         listSelectableModels: async () => (cwd === cold || cwd === noLog) && !opts.sessionLog
           ? [] : [{ modelId: "muse-ember-1.1" }],
-        connection: { request: async () => ({}) },
+        connection: { request: async () => {
+          if (cwd === stalled) return new Promise(() => {});
+          if (cwd !== delayed) return {};
+          await Bun.sleep(15);
+          if (disposed.includes(cwd)) throw new Error("host closed during usage/read");
+          return { usage: { window: { usedPercent: 99, resetsAtMs: Date.now() + 60_000 } } };
+        } },
         exited: new Promise(() => {}),
         close: async () => { disposed.push(cwd); },
       } as unknown as MuseHost;
@@ -97,7 +109,13 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
     await load(noLog);
     expect(spawned.filter(path => path === noLog)).toHaveLength(1);
     expect(disposed.length).toBe(7);
+    await load(delayed);
+    expect(readAllowanceNotice()?.usedPercent).toBe(99);
+    await load(stalled);
+    expect(registered.at(-1)).toBe(stalled);
+    expect(disposed.at(-1)).toBe(stalled);
   } finally {
+    resetAllowanceWarning();
     for (const cleanup of cleanups.reverse()) await cleanup();
     MuseHost.spawn = original;
     for (const [key, value] of Object.entries(env)) {

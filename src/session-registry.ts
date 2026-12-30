@@ -1346,11 +1346,6 @@ export class MuseSessionRegistry {
     return probeSucceeded(response.text, canary);
   }
 
-  /** Read the Muse model catalog through the session's host. */
-  async listModels(): Promise<Array<Record<string, unknown>>> {
-    return this.adapter.listModels();
-  }
-
   /**
    * Persist whether a non-empty preamble was delivered to this session.
    * Best-effort like the transcript map: losing it costs one redundant
