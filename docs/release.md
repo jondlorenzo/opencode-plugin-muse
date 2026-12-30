@@ -6,11 +6,9 @@ publish, a staged upload, a tag, or a push.
 
 ## 1.5.0 release
 
-The release target is `1.5.0` from tag `v1.5.0`. It keeps the existing
-public API, dependency pins and supported version ranges. The
-[compatibility record](compatibility.md) covers the live checks, and
-[provenance](provenance.md) records the candidate build hash. Confirm
-`latest` on npm after stage approval.
+The [1.5.0 npm package](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse/v/1.5.0)
+and tag `v1.5.0` both point to `28791da`. See the [live checks](compatibility.md)
+and [build hash](provenance.md).
 
 ## Previous releases
 
@@ -195,6 +193,16 @@ before `npm ci` so the runner does not depend on the bundled CLI.
 
 A staged package is not a registry version. If it cannot be approved, reject it;
 it does not need a rollback.
+
+## GitHub Releases
+
+Every six hours `github-release.yml` checks the public npm `latest` tag.
+You can also run it from Actions on `main` after approval. It creates a
+GitHub Release only when npm lists SLSA provenance and `gitHead` matches
+an existing lightweight version tag on `main` ahead of the last release.
+It takes the notes from the tagged changelog's `## x.y.z` section.
+Run `bash scripts/github-release.sh` to preview them. The workflow has
+no npm publishing credentials and never approves a stage or edits a release.
 
 ## Rollback
 
