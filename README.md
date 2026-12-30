@@ -75,6 +75,31 @@ OpenCode. Tests covered both minimums together and OpenCode 2.7.0 + CLI 1.5.5.
 
 ## How it works
 
+OpenCode sends requests through Muse Bridge whether Ember is your main
+model or powers a subagent. If Ember requests a tool, OpenCode checks
+that agent's permissions before running it.
+
+```mermaid
+flowchart LR
+    accTitle: How OpenCode uses Ember for main agents and subagents
+    accDescr: Muse Bridge sends model requests to the signed-in Muse CLI over stdio. Tool requests return through local MCP to OpenCode for permission checks and execution.
+    OC("<b>OpenCode</b><br/>Checks access<br/>Runs tools")
+    MB("<b>Muse Bridge</b><br/>Syncs history<br/>Routes calls")
+    CLI("<b>Muse CLI</b><br/>Handles login<br/>Runs Ember")
+
+    OC -->|Model request| MB
+    MB -->|Prompt via stdio| CLI
+    CLI -->|Tool call via MCP| MB
+    MB -->|Tool request| OC
+
+    classDef oc fill:#EAF2FF,stroke:#4573B3,color:#132F55,stroke-width:1.5px
+    classDef bridge fill:#123E42,stroke:#27847E,color:#FFFFFF,stroke-width:1.5px
+    classDef cli fill:#FFF1DE,stroke:#C37A25,color:#623410,stroke-width:1.5px
+    class OC oc
+    class MB bridge
+    class CLI cli
+```
+
 - Muse Bridge starts `muse serve` over stdio. Its private configuration
   disables Muse's tools, workflows and subagents and limits calls to the
   OpenCode bridge. A local MCP server (`127.0.0.1`, random port, fresh
