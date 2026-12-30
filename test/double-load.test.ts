@@ -23,6 +23,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
   const disposed: string[] = [];
   const registered: string[] = [];
   const cold = join(root, "cold");
+  const noLog = join(root, "no-log");
   const attempts: boolean[] = [];
   const cleanups: Array<() => void | Promise<void>> = [];
   const load = async (directory: string, fail = false) => {
@@ -33,7 +34,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
       provider: { transform: async (fn: (editor: object) => void) => {
         if (fail) throw new Error("registration failed");
         fn({ add: ({ models }: { models: unknown[] }) => {
-          expect(models.length).toBe(1);
+          expect(models.length).toBe(directory === noLog ? 0 : 1);
           registered.push(directory);
         } });
       } },
@@ -61,7 +62,8 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
       configs.push(opts.env!.XDG_CONFIG_HOME!);
       return {
         initializeResult: { schema: { fingerprint: "test" }, grantedCapabilities: ["sessionMcp"] },
-        listSelectableModels: async () => cwd === cold && !opts.sessionLog ? [] : [{ modelId: "muse-ember-1.1" }],
+        listSelectableModels: async () => (cwd === cold || cwd === noLog) && !opts.sessionLog
+          ? [] : [{ modelId: "muse-ember-1.1" }],
         connection: { request: async () => ({}) },
         exited: new Promise(() => {}),
         close: async () => { disposed.push(cwd); },
@@ -83,6 +85,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
     await load(b);
     expect(registered).toEqual([a, b, a]);
     await expect(load(join(root, "failure"), true)).rejects.toThrow("registration failed");
+    await expect(load(join(root, "failure"))).rejects.toThrow("registration failed");
     expect(disposed.length).toBe(4);
     expect(existsSync(configs.at(-1)!)).toBe(false);
     process.env.MUSE_HOST_SESSION_LOG = "1";
@@ -90,6 +93,10 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
     expect(attempts).toEqual([false, true]);
     expect(disposed.length).toBe(6);
     expect(registered.at(-1)).toBe(cold);
+    process.env.MUSE_HOST_SESSION_LOG = "0";
+    await load(noLog);
+    expect(spawned.filter(path => path === noLog)).toHaveLength(1);
+    expect(disposed.length).toBe(7);
   } finally {
     for (const cleanup of cleanups.reverse()) await cleanup();
     MuseHost.spawn = original;

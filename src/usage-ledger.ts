@@ -215,6 +215,7 @@ export interface HistoryRow {
 /** One startup snapshot of the host; no prompt text, no user paths. */
 interface HostRow {
   readonly type: "host";
+  readonly phase?: "discovery";
   readonly ts: string;
   readonly serverName: string | null;
   readonly serverVersion: string | null;

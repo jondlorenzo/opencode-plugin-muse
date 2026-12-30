@@ -319,10 +319,10 @@ export async function collectSkillsOffReport(
 ): Promise<SkillsProbeReport> {
   const root = mkdtempSync(join(tmpdir(), "opencode-muse-skills-"));
   const xdg = join(root, "config");
-  mkdirSync(join(xdg, "muse"), { recursive: true, mode: 0o700 });
-  const clean = envWithoutMetaApiKey(env);
-  delete clean.MUSE_CONTRIBUTOR_MODE;
   try {
+    mkdirSync(join(xdg, "muse"), { recursive: true, mode: 0o700 });
+    const clean = envWithoutMetaApiKey(env);
+    delete clean.MUSE_CONTRIBUTOR_MODE;
     const { stdout } = await execFileAsync(museBin, ["skills", "list", "--json"], {
       cwd,
       env: { ...clean, XDG_CONFIG_HOME: xdg, MUSE_NO_AUTO_UPDATE: "1" },

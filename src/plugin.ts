@@ -544,7 +544,7 @@ async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void 
   // is what lets the containment report name drift instead of guessing.
   const containmentMode = containmentModeFromEnv();
   // A durable host can spend a core maintaining an existing session index even
-  // before it sees a turn. Only the inference adapter needs durable sessions.
+  // before it sees a turn. Discovery never retains a running host.
   const { facts: hostFacts, models } = await discover(hostOptions);
   const adapter = new MuseHarnessAdapter({
     hostOptions,
@@ -554,6 +554,7 @@ async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void 
         if (refusal !== null) throw new Error(`MUSE_STRICT_HOST: ${refusal}`);
       }
       if (!sessionMcpGranted(facts)) throw new Error("Muse did not grant sessionMcp for inference");
+      console.info(`[opencode-muse] inference host ${describeHostFacts(facts)}`);
       if (facts.schemaFingerprint !== registry.hostFingerprint) {
         const key = promptProbeKey(facts.schemaFingerprint);
         const delivery = parsePromptDelivery(await ctx.storage.get(key).catch(() => undefined));
@@ -693,6 +694,7 @@ async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void 
   }
   void appendLedgerRow({
     type: "host",
+    phase: "discovery",
     ts: new Date().toISOString(),
     serverName: hostFacts?.serverName ?? null,
     serverVersion: hostFacts?.serverVersion ?? null,
