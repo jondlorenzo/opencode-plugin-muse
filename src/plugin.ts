@@ -95,13 +95,8 @@ const MODEL_NAMES: Readonly<Record<string, string>> = {
 
 /**
  * Instruction sources the plugin drops. Muse supplies its own date and
- * environment, so forwarding ours would duplicate them. `core/codemode` is
- * dropped while `execute` stays offered; N5 (2026-11-26) A/B'd that over five
- * paired tasks and saw zero `execute` calls in both conditions, so it changed no
- * tool choice on that sample. That is a ceiling, not a general result: every
- * task was a lookup, where `execute` was never the attractive choice. Kept
- * excluded; only re-open it with a task set where Code Mode is actually
- * tempting (multi-step loops), which N5 did not test.
+ * environment. The Code Mode reference stays excluded; `execute` remains
+ * available with its own tool description.
  */
 const EXCLUDED_INSTRUCTIONS = new Set(["core/date", "core/environment", "core/codemode"]);
 
@@ -122,31 +117,58 @@ interface SystemPart {
   readonly metadata?: unknown;
 }
 
+type InstructionSource = { readonly key: string; readonly text: string };
+
+function instructionSources(metadata: unknown): InstructionSource[] | undefined {
+  const instructions = (
+    metadata as { experimental?: { instructions?: unknown } } | undefined
+  )?.experimental?.instructions;
+  if (!Array.isArray(instructions)) return undefined;
+  const sources = instructions.filter(
+    (source): source is InstructionSource =>
+      typeof source === "object" &&
+      source !== null &&
+      typeof (source as InstructionSource).key === "string" &&
+      typeof (source as InstructionSource).text === "string",
+  );
+  return sources.length > 0 ? sources : undefined;
+}
+
 /**
- * OpenCode's own instruction files, excluding what Muse supplies itself (the
- * date and environment). The first system part is OpenCode's stock prompt,
- * which Muse does not need; only the instruction sources OpenCode loaded are
- * forwarded.
+ * OpenCode's effective system prompt, excluding what Muse supplies itself
+ * (the date and environment) and, per EXCLUDED_INSTRUCTIONS, `core/codemode`.
+ *
+ * Part zero may be the model-specific prompt or an explicit agent prompt.
+ * Read the effective text once; looking up the agent again would undo an
+ * earlier plugin's replacement. Metadata may outlive the text it describes.
  */
-function instructionsText(system: ReadonlyArray<SystemPart>): string {
-  const texts: string[] = [];
-  for (const part of system.slice(1)) {
-    const metadata = part.metadata as
-      | { experimental?: { instructions?: ReadonlyArray<{ key: string; text: string }> } }
-      | undefined;
-    const instructions = metadata?.experimental?.instructions;
+export function instructionsText(system: ReadonlyArray<SystemPart>): string {
+  const texts = new Set<string>();
+  const push = (text: string): void => {
+    if (text.trim()) texts.add(text.trim());
+  };
+  for (const part of system) {
+    const instructions = instructionSources(part.metadata);
     if (instructions === undefined) {
-      // A part without instruction metadata is still forwarded text; dropping
-      // it would silently lose part of OpenCode's prompt.
-      if (part.text.length > 0) texts.push(part.text);
+      push(part.text);
       continue;
     }
-    for (const source of instructions) {
-      if (EXCLUDED_INSTRUCTIONS.has(source.key)) continue;
-      texts.push(source.text);
+    const fresh = instructions.map((source) => source.text).join("\n\n").trim() === part.text.trim();
+    if (fresh) {
+      for (const source of instructions) {
+        if (!EXCLUDED_INSTRUCTIONS.has(source.key)) push(source.text);
+      }
+      continue;
     }
+    let edited = `\n\n${part.text.trim()}\n\n`;
+    for (const source of instructions) {
+      if (EXCLUDED_INSTRUCTIONS.has(source.key) && source.text.length > 0) {
+        edited = edited.split(`\n\n${source.text.trim()}\n\n`).join("\n\n");
+      }
+    }
+    push(edited);
   }
-  return texts.join("\n\n");
+  return [...texts].join("\n\n");
 }
 
 /**
@@ -769,12 +791,10 @@ async function setupMusePlugin(ctx: Plugin.Context) {
 
   // Forward the agent role and OpenCode's instruction files.
   const forwardAgentContext = async (event: {
-    agent: Parameters<typeof ctx.agent.get>[0]["agentID"];
     system: ReadonlyArray<SystemPart>;
     options: Record<string, unknown>;
   }) => {
-    const agent = await ctx.agent.get({ agentID: event.agent });
-    event.options[AGENT_OPTION] = agent.data.system ?? "";
+    event.options[AGENT_OPTION] = "";
     event.options[INSTRUCTIONS_OPTION] = instructionsText(event.system);
   };
   for (const kind of ["context", "generate"] as const) {

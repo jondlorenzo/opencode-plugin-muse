@@ -303,6 +303,12 @@ export class MuseLanguageModel implements LanguageModelV3 {
         renderPrompt = recovery.prompt;
       }
     }
+    // The context hook already delivered the filtered system parts in the
+    // preamble. Replaying the raw ones would duplicate the role and restore
+    // excluded sources. Direct provider calls without that hook keep theirs.
+    if (typeof providerOptions?.[INSTRUCTIONS_OPTION] === "string") {
+      renderPrompt = renderPrompt.filter((message) => message.role !== "system");
+    }
     let reseed = false;
     // The identity of the last body this session sent. Captured before any
     // rebuild: a rebuilt native session holds nothing, so it has no comparable
