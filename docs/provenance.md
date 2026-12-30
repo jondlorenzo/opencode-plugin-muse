@@ -182,8 +182,18 @@ dependency, or lockfile-content change beyond the version field):
 
 220 files, built from the committed lockfile with node 24.22.1, npm 11.19.1, and
 tsc 5.9.3. `bash scripts/repro.sh` compares the rebuilt `dist/` against this
-hash. Staging `1.4.1` from tag `v1.4.1` with that hash; public once the owner
-approves the stage.
+hash for `v1.4.1`.
+
+1.5.0 candidates built from the same lockfile dependency graph change
+session replacement, compaction, replay, instruction delivery and bridge
+call IDs. Two independent clean builds produced the same 220 files:
+
+```text
+4aa37219fad474fddd3a4db6288cacb86396ebf58838dc41c29429cca92dcf4c
+```
+
+`bash scripts/repro.sh` checks this hash for 1.5.0. The release gate
+also builds the packaged doctor and tests a clean install of the tarball.
 
 Historical tree (base + patches 1-5) at `bcfabcb`, earlier record:
 

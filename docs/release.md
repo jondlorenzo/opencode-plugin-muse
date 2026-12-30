@@ -4,9 +4,17 @@ This page is the operational release record: what is published, what the release
 tree must prove, and how a version reaches npm. It does not itself authorize a
 publish, a staged upload, a tag, or a push.
 
-## Current public state
+## 1.5.0 release
 
-- npm `latest` is `1.4.1`, from tag `v1.4.1`: documentation-only over
+The release target is `1.5.0` from tag `v1.5.0`. It keeps the existing
+public API, dependency pins and supported version ranges. The
+[compatibility record](compatibility.md) covers the live checks, and
+[provenance](provenance.md) records the candidate build hash. Confirm
+`latest` on npm after stage approval.
+
+## Previous releases
+
+- `1.4.1`, from tag `v1.4.1`, was documentation-only over
   `1.4.0` — supported versions are stated by most-recent major version,
   floored where the cumulative 50% mark falls within that major
   (opencode ≥2.4.4 and <3.0.0, Muse CLI ≥1.4.14 and <2.0.0; see
@@ -54,9 +62,6 @@ publish, a staged upload, a tag, or a push.
   then.
 - `docs/integration-landscape.md` is an owner-modified file and is deliberately
   not part of a release commit.
-- The published version is `1.4.1`. The public API below is unchanged from
-  `1.0.0`. npm,
-  the tag, the provenance attestation, and the Release all name the same commit.
 
 ## Watch item
 

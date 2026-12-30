@@ -12,7 +12,7 @@ CLI.
 
 ```bash
 muse login
-opencode plugin add @jonathand34/opencode-plugin-muse@1.4.1
+opencode plugin add @jonathand34/opencode-plugin-muse@1.5.0
 ```
 
 Restart opencode and pick a Muse model:
@@ -24,14 +24,14 @@ opencode run -m muse/muse-ember-1.0 "hello"
 Or pin it in `opencode.jsonc`:
 
 ```jsonc
-{ "plugins": ["@jonathand34/opencode-plugin-muse@1.4.1"] }
+{ "plugins": ["@jonathand34/opencode-plugin-muse@1.5.0"] }
 ```
 
 Needs opencode 2.x (2.4.4 or newer) and Muse Code CLI 1.x (1.4.14 or
-newer), already logged in. This release was live-tested on opencode 2.6.7 /
-Muse CLI 1.5.5; a newer host in those major lines is checked, not refused —
-the doctor names schema drift, and
-`MUSE_STRICT_HOST=1` refuses only a declared-breaking change. If the
+newer), already logged in. Live tests covered both minimum versions together
+and opencode 2.7.0 with Muse CLI 1.5.5. The doctor reports schema drift.
+`MUSE_STRICT_HOST=1` rejects a declared breaking change, a missing
+fingerprint or an unavailable session bridge. If the
 installer fails with `NpmInstallFailedError`, install the package and point a
 plugin file at it:
 
@@ -75,7 +75,7 @@ default, so leaving it out changes nothing.
 {
   "plugins": [
     {
-      "package": "@jonathand34/opencode-plugin-muse@1.4.1",
+      "package": "@jonathand34/opencode-plugin-muse@1.5.0",
       "options": { "sessionLog": true }
     }
   ]
@@ -209,7 +209,7 @@ Read at startup, so a change takes effect on the next opencode start.
 | `MUSE_CONTRIBUTOR_MODE` | off | `1`, `true`, or `on` restores Muse's contributor routing |
 | `MUSE_NATIVE_HISTORY` | off | same values; installs native compaction windows |
 | `MUSE_AUDIO_TRANSCRIBE` | off | `1`, `true`, or `on` transcribes audio attachments locally with the signed-in CLI; without it no transcriber subprocess runs |
-| `MUSE_STRICT_HOST` | off | `1` refuses a host whose schema drifted, including a newer CLI. On OpenCode 2.6.7 a pre-1.4.0 second copy could mask that refusal in a double plugin-load race (measured 2026-12-28: the refusal logged, yet 2 of 5 live turns still answered); from 1.4.0 the runtime double-load guard mirrors the first copy's refusal to a duplicate load, but it binds only copies carrying it, so treat strict mode as advisory on mixed or pre-guard loads there |
+| `MUSE_STRICT_HOST` | off | `1` rejects a declared breaking change, missing fingerprint or unavailable session bridge. On OpenCode 2.6.7 a second copy older than 1.4.0 could mask a refusal. Remove duplicate installations before relying on strict mode. |
 | `MUSE_PROBE_PROMPT` | off | `1` probes developer-prompt delivery at startup |
 | `MUSE_CONTEXT_LIMIT` | model field, then 128k | overrides the model's context limit |
 | `MUSE_OUTPUT_LIMIT` | model field, then 8,192 | overrides the model's output limit |

@@ -3,14 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 1.4.1 candidate: documentation-only over 1.4.0 (supported-version range
-# statement); dist/ is unchanged from 1.4.0. 1.4.0 candidate: 1.3.3 plus
-# attachments completion (video upload, opt-in
-# audio transcription, PDF staging with poppler text), the runtime
-# double-load guard, TUI footer status tokens, the shipped doctor, and the
-# @muse-code/sdk ^1.5.5 pin. The published 0.1.9 and
-# 1.0.0/1.0.1/1.1.0/1.2.0/1.2.1/1.3.0/1.3.1/1.3.2/1.3.3/1.4.0 recorded hashes stay in docs/provenance.md.
-EXPECTED=4950646f6b155f9105d5b971ce00634cbb04c860f9f71bd2354fb10add7225f8
+# 1.5.0: session replacement, checkpoint and replay fidelity, system
+# instructions and bridge call identity. Earlier hashes: docs/provenance.md.
+EXPECTED=4aa37219fad474fddd3a4db6288cacb86396ebf58838dc41c29429cca92dcf4c
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 
