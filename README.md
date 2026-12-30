@@ -1,56 +1,62 @@
-# Muse Bridge for OpenCode
+# Muse Bridge: use your Muse Code subscription in OpenCode
 
-Use your Muse Code subscription inside [opencode](https://opencode.ai). Muse
-appears as the `muse` provider; every request runs through the signed-in `muse`
-CLI.
+Run Muse Ember in [OpenCode](https://opencode.ai) without an API key.
+This unofficial OpenCode V2 plugin adds a `muse` provider. Your signed-in
+Muse Code CLI runs the model. OpenCode runs the tools under your
+[permissions](#safety) and keeps the conversation history.
 
 [![npm version](https://img.shields.io/npm/v/@jonathand34/opencode-plugin-muse?label=npm)](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/LICENSE)
 ![supported versions](https://img.shields.io/badge/supported-opencode%202.x%20%C2%B7%20muse%201.x-lightgrey)
 
-## Install
+## Install and run Muse Ember
+
+You need OpenCode 2.x (2.4.4 or newer), Muse Code CLI 1.x (1.4.14 or
+newer) and a subscription with model access. Check the terms for your
+account. Neither Meta nor OpenCode endorses or supports this plugin.
 
 ```bash
 muse login
 opencode plugin add @jonathand34/opencode-plugin-muse@1.5.0
+opencode models
 ```
 
-Restart opencode and pick a Muse model:
+Look for a model starting with `muse/`. For example, if your account
+lists Ember 1.1:
 
 ```bash
-opencode run -m muse/muse-ember-1.0 "hello"
+opencode run -m muse/muse-ember-1.1 "hello"
 ```
 
-Or pin it in `opencode.jsonc`:
+If you prefer to install by editing `opencode.jsonc`, add the plugin once:
 
 ```jsonc
-{ "plugins": ["@jonathand34/opencode-plugin-muse@1.5.0"] }
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["@jonathand34/opencode-plugin-muse@1.5.0"]
+}
 ```
 
-Needs opencode 2.x (2.4.4 or newer) and Muse Code CLI 1.x (1.4.14 or
-newer), already logged in. Live tests covered both minimum versions together
-and opencode 2.7.0 with Muse CLI 1.5.5. The doctor reports schema drift.
-`MUSE_STRICT_HOST=1` rejects a declared breaking change, a missing
-fingerprint or an unavailable session bridge. If the
-installer fails with `NpmInstallFailedError`, install the package and point a
-plugin file at it:
+In [12 Linux version combinations](https://github.com/jondlorenzo/opencode-plugin-muse/blob/v1.5.0/docs/compatibility.md),
+Ember remembered a ticket across a restart and read a new value from a file
+through OpenCode. The tests covered both minimum versions together and
+OpenCode 2.7.0 with Muse CLI 1.5.5.
 
-```js
-// ~/.config/opencode/plugins/muse.js
-export { default } from "@jonathand34/opencode-plugin-muse";
-```
+![OpenCode selects Muse Ember, reads notes.md, runs ./count.sh and reports seven lines](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
 
-Unofficial: not affiliated with, endorsed by, or supported by Meta or opencode.
-MIT.
+## Muse Bridge vs. opencode-muse-auth
 
-![opencode's model picker filtered to Muse Ember, then a turn that reads notes.md, runs ./count.sh through opencode's shell tool, and answers "notes.md has 7 lines"](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
+| Plugin | Where you sign in | How a request runs |
+|---|---|---|
+| Muse Bridge (this plugin) | `muse login` in your terminal | Choose `muse/…`. The plugin starts `muse serve` and sends the turn to the CLI. |
+| [opencode-muse-auth](https://github.com/TheStreamCode/opencode-muse-auth/blob/16ef02a869cd61541fda2484384955535394db53/README.md) | `/connect` in OpenCode | Choose the built-in `meta` provider. On V2 a local adapter handles requests without installing the Muse CLI. |
 
-## What you don't get
+The second row summarizes the other project's README. Both integrations
+are unofficial, and signing in doesn't guarantee access to a given model.
 
-Muse runs the turn loop and supplies inference; opencode executes the tools
-and owns permissions, transcript, and history. A setting opencode would send to
-another provider but Muse's protocol has no field for is not forwarded. Nothing
-is silently approximated.
+## Limitations
+
+Muse's protocol limits which OpenCode settings the plugin can forward.
 
 | Setting | What happens |
 |---|---|
@@ -228,6 +234,14 @@ Read at startup, so a change takes effect on the next opencode start.
 works when set for opencode.
 
 ## Troubleshooting
+
+- **`NpmInstallFailedError`.** Install the package in your OpenCode config
+  directory and use this file instead of the `plugins` entry:
+
+  ```js
+  // ~/.config/opencode/plugins/muse.js
+  export { default } from "@jonathand34/opencode-plugin-muse";
+  ```
 
 - **No models.** The CLI is missing or signed out; the log says
   `model discovery failed` with the reason.
