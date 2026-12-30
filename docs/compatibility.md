@@ -15,6 +15,28 @@ the native-history default are not promised.
 
 ## Tested versions
 
+### 1.6.0 host lifetime
+
+On Linux (WSL2), OpenCode 2.7.0 and Muse CLI 1.5.5 returned the same eight
+Muse models in two directories on one server, including after two reloads.
+No `muse serve` child remained after discovery. On a new data directory
+the ephemeral host returned an empty catalog. With logging enabled the
+plugin retries discovery once on a temporary durable host. Explicit
+`sessionLog: false` rules out that retry.
+
+A separate live provider test used a 1.2-second idle interval. The host
+exited between turns, and the next turn resumed the same native session
+and recalled the ticket. A tool registered from the start stayed pending
+for 3.7 seconds on the same host and returned its result. The shipping
+interval is ten minutes. An explicit
+prompt probe or a required strict-mode probe can start inference during setup.
+
+From 1.6.0 the duplicate guard uses the Location directory as its key.
+Versions 1.4 and 1.5 used a single server key. Avoid mixing versions:
+copies using different keys cannot enforce a shared refusal.
+
+### Version history
+
 | Surface | Version | Role |
 | --- | --- | --- |
 | opencode host | 2.7.0 | live CLI smoke, 2026-12-30 |
@@ -93,10 +115,9 @@ turn with zero tool calls, exercising PDF text extraction, chunked video
 upload, and audio transcription. On this host, a pre-1.4.0 second copy
 could mask `MUSE_STRICT_HOST`'s refusal in a double plugin-load race
 (measured 2026-12-28: the refusal logged, yet some live turns still
-answered); from 1.4.0 the runtime double-load guard mirrors a first
-copy's refusal to a duplicate load instead of masking it, but the guard
-binds only copies that carry it (≥1.4.0), so treat strict mode as
-advisory on mixed or pre-guard loads there. The documented `MUSE_*`
+answered). Versions 1.4 and 1.5 mirrored refusals across the server.
+Version 1.6 scopes that behavior to the same directory. Treat strict mode
+as advisory on mixed or pre-guard loads. The documented `MUSE_*`
 surface gains `MUSE_AUDIO_TRANSCRIBE` in 1.4.0: off by default,
 `1`/`true`/`on` enables local `voice transcribe` for audio attachments,
 and no transcriber subprocess runs without it.

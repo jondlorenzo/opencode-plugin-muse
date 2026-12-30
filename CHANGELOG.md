@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.6.0
+
+- Opening a second directory in one OpenCode server now registers Muse
+  there too. Utility requests use the directory that opened the plugin.
+- Model discovery releases its host. A Muse request starts the inference
+  host, which closes after ten idle minutes. With session logging enabled,
+  the next request tries to resume the same conversation. Thanks to
+  [kosciak9](https://github.com/kosciak9/wave-os/pull/322) for tracing idle
+  CPU use and testing the timeout downstream.
+- Reloads clean up the departing directory's private configuration and
+  staged PDFs. Simultaneous audio transcriptions use separate files.
+- Routine follow-ups skip a scan of the usage ledger. Startup reads each
+  session record's modification time once when sorting the history.
+
 ## 1.5.2
 
 - The model picker shows **Muse Ember 1.1** under **Muse Agent**.

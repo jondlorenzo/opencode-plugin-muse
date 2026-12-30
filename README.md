@@ -24,7 +24,7 @@ opencode models
 
 With `@latest`, [OpenCode checks for updates](https://opencode.ai/docs/plugins)
 at startup and every 24 hours. To pin a release, replace `@latest` with
-`@1.5.2`. If you already have a plugin entry in `opencode.jsonc`, edit
+`@1.6.0`. If you already have a plugin entry in `opencode.jsonc`, edit
 it in place.
 
 If `opencode models` lists `muse/muse-ember-1.1`, try:
@@ -100,7 +100,12 @@ flowchart LR
     class CLI cli
 ```
 
-- Muse Bridge starts `muse serve` over stdio. Its private configuration
+- Each OpenCode directory gets its own model list. Muse Bridge closes
+  the discovery process and starts `muse serve` for the first request.
+  After ten idle minutes it closes the host. Active turns and pending
+  tools keep it open. The next request can take longer while Muse starts
+  and resumes the conversation.
+- Muse Bridge communicates over stdio. Its private configuration
   disables Muse's tools, workflows and subagents and limits calls to the
   OpenCode bridge. A local MCP server (`127.0.0.1`, random port, fresh
   bearer token) carries the calls.
@@ -139,6 +144,9 @@ from the full prompt. Two-turn recall took 1,456 input tokens with the
 log, 10,770 without; the gap grows with history. A project entry
 replaces the global one wholesale, so `MUSE_HOST_SESSION_LOG=0`
 overrides repo config. Bad values are ignored with a warning.
+On a fresh Muse installation, `false` can leave the model list empty
+until Muse has populated its catalog. The plugin respects that setting
+during discovery too.
 
 The footer shows `lane:contributor` when automatic routing is on and
 `allowance NN%` for a rolling usage warning. Without a reset time, that
@@ -259,7 +267,7 @@ Run the doctor from a trusted workspace with Node 22+ (no Bun required).
 It checks the installation and shows rolling and weekly usage when available.
 
 ```bash
-npx --package=@jonathand34/opencode-plugin-muse@1.5.2 -- opencode-plugin-muse-doctor
+npx --package=@jonathand34/opencode-plugin-muse@1.6.0 -- opencode-plugin-muse-doctor
 ```
 
 - `NpmInstallFailedError`: install in your config directory and load the

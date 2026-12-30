@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Ember 1.1 picker label. Earlier hashes: docs/provenance.md.
-EXPECTED=15b83280a1e1dd44c803bca1260afdd1c2daf4bf6842dbfa6365ac0b4ee3d391
+# Location and host lifecycle. Earlier hashes: docs/provenance.md.
+EXPECTED=11189d45fed72bfa2c707a778452601550c9780f651fe234bddc1f196ebb6718
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 

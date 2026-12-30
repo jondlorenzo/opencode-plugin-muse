@@ -4,6 +4,34 @@ This page is the operational release record: what is published, what the release
 tree must prove, and how a version reaches npm. It does not itself authorize a
 publish, a staged upload, a tag, or a push.
 
+## 1.6.0 lifecycle checks
+
+The earlier compatibility matrix varied CLI versions while repeating a
+short, active conversation. Starting a new process for each test hid the
+effect of opening more directories and leaving the server idle. See the
+[1.6.0 results](compatibility.md#160-host-lifetime).
+
+`check:offline` now runs server setup with two Locations, a duplicate
+entry, a cold catalog, a reload and a registration failure. It checks
+retirement during admission, a running turn, a pending tool and a reopen
+that arrives during shutdown. It also covers a completion before the
+start acknowledgment, a reload during a one-off request, and a rewind
+after a native compaction and idle close. The attachment tests cover
+concurrent inputs and cleanup across directories.
+
+For changes to the provider lifecycle, also run these checks locally:
+
+1. Use an isolated server and a fresh data directory. Request the model
+   list in two directories. Repeat after two reloads. Compare model IDs
+   and count surviving `muse serve` children after each cycle.
+2. Repeat discovery with a populated catalog. Sample idle CPU separately
+   from startup and record the age and size of the session history.
+3. Make a synthetic request, wait for retirement and ask for a value from
+   the first turn. Verify native ID continuity as well as the answer.
+   Record any shortened timeout. Repeat with a tool held past the deadline.
+4. Check the process tree after closing the server. Track Windows desktop
+   results separately because a hosted runner can reap child processes.
+
 ## 1.5.2 changes
 
 The only change in `src/` since 1.5.1 is the Ember 1.1 display name.
@@ -140,6 +168,14 @@ this checkout. The release rule is:
 `@opencode/plugin` → `@opencode/util` dependency chain. The release script
 lists the permitted packages and prints the waived names. High or critical
 findings in other dependencies still block publication.
+
+### 1.6.0 packed-install review
+
+The candidate's clean install reported 22 moderate packages, one high
+(`tar`) and zero critical. npm listed 38 advisories, including an additional
+[`glob` directory matching issue](https://github.com/advisories/GHSA-ph72-6qx5-m2gq).
+The existing `@opencode/util` exception still applies. Dependency pins
+and the review deadline are unchanged.
 
 ### 1.5.1 and 1.5.2 packed-install review
 

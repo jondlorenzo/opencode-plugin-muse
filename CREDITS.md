@@ -36,6 +36,10 @@ documents the source comparison with the npm package and subsequent builds.
 
 ## Implementation references
 
+- [kosciak9's wave-os patches](https://github.com/kosciak9/wave-os/pull/322)
+  identified the cost of idle Muse hosts and demonstrated delayed startup
+  and ten-minute idle shutdown. Muse Bridge uses a temporary host for
+  catalog discovery and checks the inference host when it starts.
 - We used `pi-muse-subscription` as a reference for the settings keys
   that disable Muse skills, reminders and workflows.
 - [pgquiles/opencode-muse 1.1.0](https://www.npmjs.com/package/opencode-muse/v/1.1.0)

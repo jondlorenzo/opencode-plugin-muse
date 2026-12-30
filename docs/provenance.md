@@ -210,7 +210,18 @@ build still produces 224 files:
 15b83280a1e1dd44c803bca1260afdd1c2daf4bf6842dbfa6365ac0b4ee3d391
 ```
 
-`bash scripts/repro.sh` checks this hash. The release gate also
+The 1.6.0 provider build contains 224 files. Commit `815e477` changes
+Location registration, discovery, idle shutdown and cleanup. `e26c9b1`
+reduces history reads and `ad461ce` isolates audio inputs and labels.
+`2a39e03` handles early completions and reload cancellation. `0607ba4`
+keeps a pending compaction checkpoint across retirement. `0b57da0`
+distinguishes discovery and inference hosts in diagnostics.
+
+```text
+11189d45fed72bfa2c707a778452601550c9780f651fe234bddc1f196ebb6718
+```
+
+`bash scripts/repro.sh` checks the 1.6.0 hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.
 
