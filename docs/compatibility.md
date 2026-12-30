@@ -17,8 +17,8 @@ the native-history default are not promised.
 
 | Surface | Version | Role |
 | --- | --- | --- |
-| opencode host | 2.6.7 | live CLI smoke, 2026-12-28 |
-| Muse Code CLI | 1.5.5 | live CLI smoke, 2026-12-28 |
+| opencode host | 2.7.0 | live CLI smoke, 2026-12-30 |
+| Muse Code CLI | 1.5.5 | live CLI smoke, 2026-12-30 |
 | `@opencode/plugin` | 2.6.7 | compile pin |
 | `@muse-code/sdk` | ^1.5.5 | compile pin |
 | opencode host | 2.4.6 | live CLI smoke, 2026-12-08 (previous pair) |
@@ -33,8 +33,21 @@ version where the cumulative 50% mark falls on that line:
 
 | Surface | Supported | Latest live-verified |
 | --- | --- | --- |
-| opencode host | ≥ 2.4.4, < 3.0.0 (major 2.x) | 2.7.0 (2026-12-29) |
-| Muse Code CLI | ≥ 1.4.14, < 2.0.0 (major 1.x) | 1.5.5 (2026-12-28) |
+| opencode host | ≥ 2.4.4, < 3.0.0 (major 2.x) | 2.7.0 (2026-12-30) |
+| Muse Code CLI | ≥ 1.4.14, < 2.0.0 (major 1.x) | 1.5.5 (2026-12-30) |
+
+On 2026-12-30 the packed 1.5.0 provider passed all 12 Linux CLI pairings
+of opencode 2.4.4, 2.5.1, 2.6.7 and 2.7.0 with Muse 1.4.14, 1.4.28
+and 1.5.5. In each pair Ember 1.1 Max returned a random ticket, then
+resumed the session in a second standalone process. It read a new value
+from a file through one OpenCode tool call and returned both values
+exactly. Each pair kept its native session ID.
+
+At both endpoints (2.4.4 with 1.4.14 and 2.7.0 with 1.5.5), all five
+test facts survived three manual compactions. The final response gave
+the corrected owner and the value from a file removed after the first
+turn. These checks sample the range under default host compatibility
+settings. Strict mode can refuse some pairs as described below.
 
 The floors come from a cumulative analysis scoped to each most-recent
 major, snapshotted 2026-12-29. For opencode, GitHub binary-release
@@ -46,11 +59,11 @@ latest SDK 1.x release: the 50% mark falls at 1.4.14 (52.1% ascending),
 and the newest 11 of 22 stable releases, 1.4.14 onward, are the top half
 by count. Versions below the floors ran earlier builds and are not claimed
 for this build. The compile pins (`@opencode/plugin` 2.6.7,
-`@muse-code/sdk` `^1.5.5`) and the live-verified pairs above are unchanged:
+`@muse-code/sdk` `^1.5.5`) remain unchanged:
 the previous pair, opencode 2.4.6 with Muse CLI 1.4.28, completed bridged
 `write` and `shell` turns byte-exact on 2026-12-08 (below).
 
-Range proof (2026-12-29): standalone `opencode run` pairs on this build
+Earlier range checks (2026-12-29): standalone `opencode run` pairs on 1.4.1
 completed an exact-nonce turn and a bridged shell-tool turn at both floors
 together (opencode 2.4.4 × Muse 1.4.14), at each floor against the tested
 counterpart (2.4.4 × 1.5.5; 2.6.7 × 1.4.14), at interior points (2.5.1 ×
@@ -227,8 +240,8 @@ clamped window to avoid that artifact; 400 looped 26 times on the old arm.
   `compaction.buffer` is readable the thresholds derive from it (80% of its
   trigger fraction, capped at 0.5; soft at 80% of hard; fallback 0.08/0.10).
   The survival checklist for the backend path is `test/compaction-live.test.ts`;
-  the rows above remain the evidence for the emergency path. Replicated through
-  opencode's automatic trigger, its digest scored 0/12 planted facts (the same
+  the rows above remain the evidence for the emergency path. Before 1.5.0,
+  opencode's automatic trigger produced a digest that kept 0/12 planted facts (the same
   omitted-messages digest as the manual path), while the backend path scored
   12/12 on the identical session.
 

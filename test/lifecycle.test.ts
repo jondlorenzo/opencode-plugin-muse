@@ -3,7 +3,7 @@ import type { LanguageModelV3CallOptions, LanguageModelV3Prompt, LanguageModelV3
 import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HarnessEvent } from "../src/contract/index.js";
+import type { HarnessEvent, HarnessToolBridge } from "../src/contract/index.js";
 import { MuseHarnessAdapter } from "../src/adapter.js";
 import { contextNoticePath, readContextNotice } from "../src/context-notice.js";
 import { fingerprintCompactionOutput, fingerprintTranscript, sha256 } from "../src/fingerprint.js";
@@ -1099,6 +1099,29 @@ describe("MuseHarnessSession approvals", () => {
     expect(commands).toHaveLength(0);
   });
 
+  test("a failed fresh start closes the bridge listener", async () => {
+    const { host } = fakeHost();
+    let url = "";
+    const failing = {
+      ...host,
+      connection: {
+        ...host.connection,
+        command: async (_method: string, params: Record<string, unknown>) => {
+          const config = params.config as { mcpServers: { opencode: { url: string } } };
+          url = config.mcpServers.opencode.url;
+          throw new Error("start refused");
+        },
+      },
+    };
+    await expect(MuseHarnessSession.create(failing, {
+      sessionId: "oc-refused",
+      cwd: "/tmp",
+      toolBridge: { listTools: () => [], callTool: async () => ({ content: [] }) },
+    })).rejects.toThrow("start refused");
+    expect(url).toStartWith("http://127.0.0.1:");
+    await expect(fetch(url, { signal: AbortSignal.timeout(1000) })).rejects.toThrow();
+  });
+
   test("a bridge session with the sessionMcp grant starts", async () => {
     const { host, commands } = fakeHost(
       { "session/start": { session: { sessionId: "native", modelId: "muse-spark-1.3" } } },
@@ -1840,6 +1863,35 @@ describe("transcript reconciliation", () => {
 });
 
 describe("MuseSessionRegistry tools", () => {
+  test("a late result from before replacement cannot satisfy a new call", async () => {
+    const bridges: HarnessToolBridge[] = [];
+    const adapter = new MuseHarnessAdapter();
+    adapter.openSession = async ({ toolBridge }) => {
+      bridges.push(toolBridge!);
+      return MuseHarnessSession.fromNativeSession(
+        fakeHost().host, { sessionId: "oc", cwd: "/tmp" }, `native-${bridges.length}`,
+      );
+    };
+    const registry = new MuseSessionRegistry(adapter);
+    try {
+      const first = await registry.get("oc", "/tmp");
+      const call = { name: "lookup", input: { q: 1 } };
+      const old = bridges[0]!.callTool({ ...call, id: "before" });
+      const oldId = [...first.pending.keys()][0]!;
+      first.resolvePending(oldId, { content: [] });
+      await old;
+      const next = await registry.get("oc", "/tmp", undefined, undefined, undefined, { replace: first });
+      const fresh = bridges[1]!.callTool({ ...call, id: "after" });
+      const newId = [...next.pending.keys()][0]!;
+      next.resolvePending(oldId, { content: [] });
+      expect(next.isPending(newId)).toBe(true);
+      next.resolvePending(newId, { content: [{ type: "text", text: "fresh" }] });
+      expect((await fresh).content).toEqual([{ type: "text", text: "fresh" }]);
+    } finally {
+      await registry.closeAll();
+    }
+  });
+
   test("each session's bridge serves only that session's tools", async () => {
     const opened: Array<{ sessionId: string; list: () => ReadonlyArray<{ name: string }> }> = [];
     const adapter = {
@@ -3323,9 +3375,9 @@ describe("journal recovery at doStream", () => {
       expect(done[0]?.source).toBe("prompt");
       // The result is reused from the prompt, never copied into the journal.
       expect(seeded.backend.read()).not.toContain("the real answer");
-      // The native session was rebuilt from the divergent prompt; recovery
-      // ran before the rebuild and the new seed carries the result.
-      expect(hosts).toHaveLength(2);
+      // An orphan transcript with no resumable id requires just one fresh
+      // session. Recovery must carry the result on that very first seed.
+      expect(hosts).toHaveLength(1);
       const text = turnText(hosts);
       expect(text).toContain("the real answer");
       expect(text).not.toContain("OUTCOME UNKNOWN");
@@ -3367,8 +3419,8 @@ describe("journal recovery at doStream", () => {
       // Nothing closed the call, and the prompt notice is not a result.
       expect(seeded.journal.read().rows.some((row) => row.phase === "DONE")).toBe(false);
       expect(seeded.journal.unresolved()).toHaveLength(1);
-      // A rebuild, and the recovery path still issues no new tool call.
-      expect(hosts).toHaveLength(2);
+      // The fresh seed recovers the unknown without retrying the call.
+      expect(hosts).toHaveLength(1);
       expect(text).toContain("run it");
     } finally {
       await stream.stream.cancel();

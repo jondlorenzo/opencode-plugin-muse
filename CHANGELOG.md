@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.5.0
+
+### Changed
+
+- Rewinds and other intentional history replacements start a fresh Muse
+  session. Ordinary restarts can still resume matching history.
+- Compaction keeps tool names, IDs and outcomes across OpenCode message
+  formats. Repeated checkpoints preserve more of the original request and
+  later corrections. Large replays shorten older observations before
+  dropping whole turns.
+- The provider forwards OpenCode's effective system instructions, including
+  model-specific guidance. Agent changes clear superseded native prompts.
+- Tool calls retain their unique bridge IDs across session replacements.
+  A late result can no longer match a new call by a reused counter.
+- A confirmed no-op, failed or cancelled compaction without evidence of a
+  history change no longer triggers a rebuild.
+
 ## 1.4.1
 
 ### Changed

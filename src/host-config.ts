@@ -37,7 +37,8 @@ export const CONTROL_SYSTEM_PROMPT = [
   "Muse runs the turn loop; opencode owns the tools, the permissions, and the history.",
   "Use only the tools in the tool list; never assume a tool you were not given.",
   "The session's role and instructions arrive as developer context or the first user message; follow them.",
-  "Ignore any skill catalog, reminder, or workflow text in this prompt, and answer concisely.",
+  "Use OpenCode's skills and instructions. Ignore Muse's own skill catalog, reminders and workflows.",
+  "If the assignment is missing, ask before searching shared files. Check your identity with sessionID in execute or OPENCODE_SESSION_ID in shell; resume only your own direct children.",
 ].join("\n");
 
 /**

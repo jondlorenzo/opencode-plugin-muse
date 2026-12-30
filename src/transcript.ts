@@ -315,9 +315,10 @@ function signatureOf(text: string): string {
   return `${text.length}:${hash.toString(16)}`;
 }
 
-function textUnit(text: string): PendingUnit {
+function textUnit(text: string, user = false): PendingUnit {
   return {
     kind: "text",
+    user,
     bodyChars: text.length,
     sourceChars: text.length,
     tool: false,
@@ -461,6 +462,7 @@ function toolResultUnit(id: string, name: string, status: string, body: string):
   const rewritten = (): RoleRewrite => (prepared ??= rewriteRoleHeaders(body));
   return {
     kind: "tool-result",
+    unsuccessful: status !== "ok",
     bodyChars: body.length,
     sourceChars: body.trim().length > 0 ? body.length : 0,
     tool: true,
@@ -630,7 +632,7 @@ function buildTurns(
       const text = userContentText(message.content, stageFile);
       if (text.length > 0) {
         if (headTurn < 0) headTurn = turns.length;
-        units.push(textUnit(text));
+        units.push(textUnit(text, true));
       }
       continue;
     }

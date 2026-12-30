@@ -600,10 +600,15 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     });
     // A failed construction starts fresh with a new command id: reusing one is
     // a protocol error, and a missing source must not take the chat down.
-    const startFresh = () =>
-      host.connection.command("session/start", startParams(), {
-        commandId: host.connection.mintCommandId(),
-      });
+    const startFresh = async (id: string) => {
+      try {
+        return await host.connection.command("session/start", startParams(), { commandId: id });
+      } catch (error) {
+        // No session exists to own the listener if construction failed.
+        await bridgeServer?.close().catch(() => undefined);
+        throw error;
+      }
+    };
 
     let result: Record<string, unknown>;
     let resumeOutcome: "started" | "resumed" | "resume_fallback" = "started";
@@ -623,11 +628,11 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
         // The retained session is gone (pruned, or a different host). The
         // fallback is a fresh native session, not a resume: callers must seed
         // the whole prompt instead of sending the tail as a delta.
-        result = await startFresh();
+        result = await startFresh(host.connection.mintCommandId());
         resumeOutcome = "resume_fallback";
       }
     } else {
-      result = await host.connection.command("session/start", startParams(), { commandId });
+      result = await startFresh(commandId);
     }
 
     const session = result?.session as Record<string, unknown> | undefined;
@@ -758,18 +763,21 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     this.unexpectedKindCounts.set(kind, (this.unexpectedKindCounts.get(kind) ?? 0) + 1);
   }
 
-  /**
-   * Report a native compaction exactly once, at its terminal.
-   *
-   * A compaction rewrites the native history. opencode owns that history, so
-   * the next user turn has to reseed; dropping the item leaves the adapter
-   * sending deltas against a context it believes is whole.
-   */
+  /** Report a possible native history rewrite once per item. */
   private emitCompaction(item: Record<string, unknown>): void {
     const itemId = typeof item.itemId === "string" ? item.itemId : undefined;
-    if (itemId === undefined || this.emittedCompactions.has(itemId)) return;
-    this.emittedCompactions.add(itemId);
+    if (itemId === undefined) return;
     this.pendingCompactions.delete(itemId);
+    if (this.emittedCompactions.has(itemId)) return;
+    this.emittedCompactions.add(itemId);
+    // MSP names the outcome separately from the item's terminal status.
+    // A failed summarizer can still install a local trim. Preserve that
+    // rewrite and treat unknown outcomes conservatively.
+    const outcome = item.outcome ?? item.status;
+    if (
+      (outcome === "noop" || outcome === "failed" || outcome === "cancelled") &&
+      item.localTrim !== true && item.strategyId === undefined && item.summarizedThrough === undefined
+    ) return;
     // A compaction may legitimately carry no turn; it still must not name one
     // that has terminated, so `materializeTurn` decides and `""` means turnless.
     const turnId = this.materializeTurn(item.turnId);
@@ -2035,8 +2043,9 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
 
     if (kind === "compaction") {
       // Started items may already be terminal on a replayed frame; emit once.
-      this.pendingCompactions.set(itemId, item);
+      if (this.emittedCompactions.has(itemId)) return;
       if (isTerminalItem(item)) this.emitCompaction(item);
+      else this.pendingCompactions.set(itemId, item);
       return;
     }
 
@@ -2305,8 +2314,8 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
   /** Settle every message, tool, and request still open for this turn. */
   private settleTurnItems(active: ActiveTurn): void {
     const timestamp = now();
-    // A compaction that started but never completed still rewrote the native
-    // history; report it before the turn terminal closes the window.
+    // No terminal frame means installation is uncertain. Keep the safe
+    // rebuild, with no invented success outcome in the ledger.
     for (const item of [...this.pendingCompactions.values()]) {
       if (this.resolveTurnId(item.turnId) === active.turn.id) this.emitCompaction(item);
     }
