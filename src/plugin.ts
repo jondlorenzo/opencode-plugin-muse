@@ -46,7 +46,7 @@ import {
 } from "./language-model.js";
 import { resolveModelLimits } from "./model-limits.js";
 import { parsePromptDelivery, promptProbeKey, type PromptDelivery } from "./prompt-policy.js";
-import { makeCompactionDigest, makeLocalTitle, nativeCompactionResult, nativeWindowDigest } from "./meta.js";
+import { digestCharBudget, makeCompactionDigest, makeLocalTitle, nativeCompactionResult, nativeWindowDigest } from "./meta.js";
 import { probeMuseLogin } from "./login-status.js";
 import { MUSE_INTEGRATION_ID, registerMuseIntegration } from "./registration.js";
 import { MuseSessionRegistry, type SessionStore } from "./session-registry.js";
@@ -789,10 +789,7 @@ async function setupMusePlugin(ctx: Plugin.Context) {
     "compaction",
     async (event) => {
       await forwardAgentContext(event);
-      const budget =
-        typeof event.options.maxOutputTokens === "number"
-          ? event.options.maxOutputTokens
-          : undefined;
+      const budget = digestCharBudget(event.options.maxOutputTokens);
       const native = nativeHistoryEnabled();
       const result = native
         ? nativeCompactionResult(
