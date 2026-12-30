@@ -17,7 +17,7 @@
  * cached prefix.
  */
 
-/** Degradation steps, cheapest first. `0` is everything at full fidelity. */
+/** Degradation steps, cheapest first. Level 0 uses the normal block caps. */
 export type Level = 0 | 1 | 2 | 3 | 4;
 
 export interface UnitRender {
@@ -45,6 +45,8 @@ export interface UnitRender {
  */
 export interface PlanUnit {
   readonly kind: "text" | "tool-call" | "tool-result" | "note";
+  readonly user?: boolean;
+  readonly unsuccessful?: boolean;
   /** Body characters before any clip; what the unit would cost in full. */
   readonly bodyChars: number;
   /** Renderable source characters: 0 for adapter notes and empty bodies. */
@@ -652,6 +654,55 @@ function tryLevel(
   return undefined;
 }
 
+/**
+ * Before losing whole turns, try successively smaller excerpts of old
+ * observations. Keep the current request intact and give earlier user
+ * messages and failed checks more room. This pass never separates a call
+ * from its result. If framing alone costs too much, use the suffix ladder.
+ */
+function fitHistory(
+  turns: readonly PlanTurn[],
+  budget: number,
+  maxBody: number,
+  note: string,
+  reader: Reader,
+): Selection | undefined {
+  const prior = turns.slice(0, -1).flatMap((turn) => turn.units);
+  const newest = turns[turns.length - 1]!.units;
+  // Below this floor a marker can cost more than the excerpt it replaces.
+  const floor = 128;
+  const layout: Layout = { head: prior, gap: [], gapChars: 0, gapTurns: 0, tail: newest };
+  const current = new Set(newest);
+  // Stable rungs: increasing a budget never removes a previously fitting cap.
+  for (let limit = 2 ** Math.floor(Math.log2(budget)); limit >= floor; limit /= 2) {
+    const bounded: Reader = {
+      ...reader,
+      read(unit, cap) {
+        if (current.has(unit)) return reader.read(unit, cap);
+        const share = unit.user || unit.unsuccessful ? limit : Math.max(floor, Math.floor(limit / 4));
+        if (unit.tool) return reader.read(unit, Math.min(cap, share));
+        const full = reader.read(unit, cap);
+        if (unit.kind !== "text" || full.text.length <= share + floor) return full;
+        const head = clip(full.text, Math.ceil(share / 2)).text;
+        const start = full.text.length - Math.floor(share / 2);
+        const boundary = graphemeSegmenter?.segment(full.text).containing(start)?.index;
+        const tail = full.text.slice(boundary ?? clipAtCodeUnits(full.text, start));
+        const omitted = full.text.length - head.length - tail.length;
+        if (omitted <= 0) return full;
+        const notice = `[truncated: ${omitted} chars omitted from the middle of this block; that text is not in this context.]`;
+        return {
+          text: `${head}\n${notice}\n${tail}`,
+          omitted, omittedBodyChars: omitted, keptChars: head.length + tail.length,
+          markerChars: notice.length, framingChars: 2,
+        };
+      },
+    };
+    const selection = tryLevel(0, layout, budget, note, maxBody, bounded);
+    if (selection) return selection;
+  }
+  return undefined;
+}
+
 function droppedChars(
   turns: readonly PlanTurn[],
   kept: ReadonlySet<PlanUnit>,
@@ -987,8 +1038,12 @@ export function planRender(input: PlanInput): PlanResult {
   };
 
   let chosen: { selection: Selection; anchor: number } | undefined;
+  if (turns.length > 2 && Number.isFinite(budget) && !fitAt(0, 0)) {
+    const retained = fitHistory(turns, budget, maxBody, input.note, reader);
+    if (retained) chosen = { selection: retained, anchor: 0 };
+  }
   const remembered = recall(input.memory, turns);
-  if (remembered !== undefined) {
+  if (chosen === undefined && remembered !== undefined) {
     const selection = lowestLevelAt(remembered);
     if (selection !== undefined) {
       chosen = { selection, anchor: remembered };

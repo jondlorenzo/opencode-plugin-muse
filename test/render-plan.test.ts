@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import { audit } from "../src/audit.js";
+import { fingerprintTranscript, firstDivergence } from "../src/fingerprint.js";
 import {
   MISSING_RESULT_SENTINEL,
   renderTranscriptDetailed,
@@ -32,6 +33,52 @@ const result = (id: string, value: string) => ({
 });
 
 const asPrompt = (messages: unknown[]) => messages as unknown as LanguageModelV3Prompt;
+
+describe("retention before whole-turn eviction", () => {
+  test("retains early and late updates across different archive sizes", () => {
+    for (const count of [1, 2, 5, 10, 20, 100]) {
+      const archive = Array.from({ length: count }, () => [
+        user("archive ".repeat(Math.floor(140_000 / count / 8))), assistant("OK"),
+      ]).flat();
+      for (const early of [true, false]) {
+        const update = [user("Owner now KING. Approval pending. No writes."), assistant("OK")];
+        const prompt = asPrompt([
+          user("Ticket REDBIRD; owner JONES."), assistant("OK"),
+          ...(early ? update : archive), ...(early ? archive : update), user("Continue."),
+        ]);
+        const render = renderTranscriptDetailed(prompt);
+        expect(render.text).toContain("REDBIRD");
+        expect(render.text).toContain("Owner now KING. Approval pending. No writes.");
+        expect(render.text.endsWith("Continue.")).toBe(true);
+        expect(render.renderedChars).toBeLessThanOrEqual(120_000);
+        expect(audit(render).ok).toBe(true);
+        expect(renderTranscriptDetailed(prompt, { previous: render.plan }).text).toBe(render.text);
+      }
+    }
+  });
+
+  test("keeps a failed validation, both edges of a long update and paired repeated evidence", () => {
+    const failed = result("validation", "check failed: approval still required");
+    failed.content[0]!.output.type = "error-text";
+    const history = (middle: string) => asPrompt([
+      user("Read only."), assistant("OK"),
+      user(`New target: Z. ${"x".repeat(70000)}${middle}${"y".repeat(70000)} Wait for review.`),
+      call("validation"), failed,
+      ...Array.from({ length: 12 }, (_, i) => turn(`step${i}`, "x".repeat(10_000))).flat(),
+      user("Report."),
+    ]);
+    const a = history("one");
+    const b = history("two");
+    const render = renderTranscriptDetailed(a);
+    expect(render.text).toContain("New target: Z.");
+    expect(render.text).toContain("Wait for review.");
+    expect(render.text).toContain("check failed: approval still required");
+    expect(render.toolBlocks).toBe(26);
+    expect(render.text).toBe(renderTranscriptDetailed(b).text);
+    expect(firstDivergence(fingerprintTranscript(a), fingerprintTranscript(b))).toBe(2);
+    expect(audit(render).ok).toBe(true);
+  });
+});
 
 /** A turn is a user message plus every assistant/tool message until the next. */
 const turn = (label: string, body: string) => [user(label), call(`${label}-c`), result(`${label}-c`, body)];
