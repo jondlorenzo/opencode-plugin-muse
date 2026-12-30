@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
 import { MuseHarnessAdapter } from "../src/adapter.js";
+import { fingerprintTranscript } from "../src/fingerprint.js";
 import { HEADERS, MuseLanguageModel } from "../src/language-model.js";
 import { pendingUserTurns, trailingUserRunStart } from "../src/prompt.js";
 import { MuseHarnessSession, type SessionHost } from "../src/session.js";
@@ -102,13 +103,10 @@ function build(
       const session = MuseHarnessSession.fromNativeSession(
         fakeHost(commands),
         { sessionId: input.sessionId, cwd: input.cwd, model: input.model ?? null },
-        `native-${sessions.length}`,
+        input.resumeSessionId ?? `native-${sessions.length}`,
       );
-      if (resumed && sessions.length === 0) {
-        // `fromNativeSession` cannot set the outcome; a resumed native session
-        // is exactly the state this test is about. Only the first open: a
-        // rebuild closes with stop, after which the old id cannot resume and
-        // the next open is a fresh start, as in production.
+      if (resumed && input.resumeSessionId) {
+        // A stopped session is still resumable, even on the second open.
         Object.defineProperty(session, "resumeOutcome", { value: "resumed" });
       }
       sessions.push(session);
@@ -118,7 +116,91 @@ function build(
   return adapter;
 }
 
+const earlier = JSON.stringify(fingerprintTranscript([user("earlier")] as LanguageModelV3CallOptions["prompt"]));
+
 describe("agent switch deltas", () => {
+  test("a rewind never offers the stopped id, even when it could resume", async () => {
+    const commands: RecordedCommand[] = [];
+    const sessions: MuseHarnessSession[] = [];
+    const opens: RecordedOpen[] = [];
+    const values = new Map<string, string>();
+    const store = {
+      get: async (key: string) => values.get(key),
+      set: async (key: string, value: string) => { values.set(key, value); },
+    };
+    const adapter = build(commands, sessions, true, opens);
+    const registry = new MuseSessionRegistry(adapter, store);
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, registry, "muse");
+    const first = await model.doStream(request([user("removed canary")], "old role"));
+    completeTurn(sessions[0]!);
+    await waitFor(() => !registry.peek("oc")?.hasActiveTurn);
+    const next = await model.doStream(request([user("replacement"), ack, user("continue")], "new role"));
+    expect(opens.map((o) => o.resumeSessionId)).toEqual([undefined, undefined]);
+    expect(commands.filter((c) => c.method === "session/leave").map((c) => c.params.stop)).toEqual([true]);
+    expect(turnText(commands, 1)).toContain("replacement");
+    expect(turnText(commands, 1)).not.toContain("removed canary");
+    expect(values.get(storeKey("oc"))).toBe("native-1");
+    completeTurn(sessions[1]!);
+    await waitFor(() => !registry.peek("oc")?.hasActiveTurn);
+    await registry.closeAll();
+    const restart = new MuseSessionRegistry(adapter, store);
+    const resumed = new MuseLanguageModel("muse-spark-1.3", {}, restart, "muse");
+    const last = await resumed.doStream(request([user("replacement"), ack, user("continue"), ack, user("next")], "new role"));
+    expect(opens[2]?.resumeSessionId).toBe("native-1");
+    expect(turnText(commands, 2)).not.toContain("replacement");
+    expect(turnText(commands, 2)).toContain("next");
+    await Promise.all([first.stream.cancel(), next.stream.cancel(), last.stream.cancel()]);
+    await restart.closeAll();
+  });
+
+  test("interrupted cold replacement cannot resurrect the id or its preamble", async () => {
+    const values = new Map([
+      [storeKey("oc"), "native-old"], [storeKey("oc", ":transcript"), earlier],
+      [storeKey("oc", ":preamble"), "1"], [storeKey("oc", ":compaction"), '["old"]'],
+    ]);
+    const store = {
+      get: async (key: string) => values.get(key),
+      set: async (key: string, value: string) => { values.set(key, value); },
+    };
+    const adapter = build([], []);
+    adapter.openSession = async (input) => {
+      expect(input.resumeSessionId).toBeUndefined();
+      throw new Error("interrupted");
+    };
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, new MuseSessionRegistry(adapter, store), "muse");
+    await expect(model.doStream(request([user("new")], "new role"))).rejects.toThrow("interrupted");
+    expect(values.get(storeKey("oc"))).toBe("");
+    expect(values.get(storeKey("oc", ":transcript"))).toBe("[]");
+    expect(values.get(storeKey("oc", ":compaction"))).toBe("[]");
+    expect(values.get(storeKey("oc", ":preamble"))).toBe("");
+    const opens: RecordedOpen[] = [];
+    const retry = new MuseSessionRegistry(build([], [], true, opens), store);
+    await retry.get("oc", "/tmp");
+    expect(opens[0]?.resumeSessionId).toBeUndefined();
+    await retry.closeAll();
+  });
+
+  test("a native checkpoint never suppresses clearance of a held agent", async () => {
+    const commands: RecordedCommand[] = [];
+    const sessions: MuseHarnessSession[] = [];
+    const opens: RecordedOpen[] = [];
+    const registry = new MuseSessionRegistry(build(commands, sessions, true, opens));
+    registry.setPromptDelivery("pass");
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, registry, "muse");
+    const first = await model.doStream(request([user("checkpoint")], "PLAN"));
+    completeTurn(sessions[0]!);
+    await waitFor(() => !registry.peek("oc")?.hasActiveTurn);
+    registry.peek("oc")!.markNativeCheckpoint();
+    const next = await model.doStream(request([user("checkpoint"), ack, user("go")], "BUILD"));
+    expect(opens).toHaveLength(2);
+    expect(opens[1]).toEqual({ developerPrompt: "BUILD", resumeSessionId: undefined });
+    expect(turnText(commands, 1)).toContain("checkpoint");
+    expect(registry.peek("oc")?.lastSeedReason).toBe("agent_switch");
+    await first.stream.cancel();
+    await next.stream.cancel();
+    await registry.closeAll();
+  });
+
   test("a Plan-to-Build switch in one process rebuilds under the new preamble and sends the revocation", async () => {
     const commands: RecordedCommand[] = [];
     const sessions: MuseHarnessSession[] = [];
@@ -157,7 +239,7 @@ describe("agent switch deltas", () => {
     const commands: RecordedCommand[] = [];
     const sessions: MuseHarnessSession[] = [];
     const opens: RecordedOpen[] = [];
-    const values = new Map<string, string>([[storeKey("oc"), "native-9"]]);
+    const values = new Map<string, string>([[storeKey("oc"), "native-9"], [storeKey("oc", ":transcript"), earlier]]);
     const store = {
       get: async (key: string) => values.get(key),
       set: async (key: string, value: string) => {
@@ -358,6 +440,7 @@ describe("agent switch deltas", () => {
     const values = new Map<string, string>([
       [storeKey("oc"), "native-9"],
       [storeKey("oc", ":preamble"), "1"],
+      [storeKey("oc", ":transcript"), earlier],
     ]);
     const store = {
       get: async (key: string) => values.get(key),
@@ -374,11 +457,11 @@ describe("agent switch deltas", () => {
     );
     await waitFor(() => commands.filter((entry) => entry.method === "turn/start").length === 1);
 
-    // The resumed session still holds PLAN (a blank prompt is never forwarded
-    // on resume), so the owed clearance rebuilds instead of resuming it: a
-    // second open with no prompt held, reseeded with the whole history.
-    expect(opens).toHaveLength(2);
-    expect(opens[1]?.developerPrompt).toBeUndefined();
+    // A blank prompt cannot clear PLAN on resume. Reject the stored id
+    // before opening and send the whole history to a single fresh session.
+    expect(opens).toHaveLength(1);
+    expect(opens[0]?.resumeSessionId).toBeUndefined();
+    expect(opens[0]?.developerPrompt).toBeUndefined();
     const text = turnText(commands, 0);
     expect(text).toContain("earlier");
     expect(text).not.toContain(PREAMBLE_CLEARED_NOTICE);
@@ -397,6 +480,7 @@ describe("agent switch deltas", () => {
     const values = new Map<string, string>([
       [storeKey("oc"), "native-9"],
       [storeKey("oc", ":preamble"), "1"],
+      [storeKey("oc", ":transcript"), earlier],
     ]);
     const store = {
       get: async (key: string) => values.get(key),

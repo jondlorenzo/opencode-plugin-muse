@@ -269,12 +269,14 @@ export class MuseLanguageModel implements LanguageModelV3 {
     // Titles and other utility requests carry no tools; they must not clear
     // the list a primary step is using on the same session.
     const sessionTools = kind === "primary" ? toolDefs : undefined;
+    const fingerprints = fingerprintTranscript(options.prompt);
     let live = await this.registry.get(
       sessionID,
       directory,
       this.modelId,
       sessionTools,
       preamble,
+      { fingerprints },
     );
     // A call the journal left unresolved is either answered by a result the
     // incoming prompt already carries (mark it done, keep no content) or
@@ -304,10 +306,9 @@ export class MuseLanguageModel implements LanguageModelV3 {
     let reseed = false;
     // The identity of the last body this session sent. Captured before any
     // rebuild: a rebuilt native session holds nothing, so it has no comparable
-    // predecessor (see `markNativeEmpty`).
+    // predecessor.
     const previousSeedHash = live.seedHash;
     const previous = [...live.transcriptFingerprints];
-    const fingerprints = fingerprintTranscript(options.prompt);
     const toolOnly = isToolOnlyRewrite(previous, fingerprints);
     const compactionFingerprints = this.registry.compactionFingerprintsFor(sessionID);
     const verdict = reconcileTranscript(
@@ -352,19 +353,17 @@ export class MuseLanguageModel implements LanguageModelV3 {
         windowMessages: marker?.windowMessages ?? 1,
       });
     }
-    // Stop the old native session, start a clean one, and reseed below.
-    // Closing with `stop: true` is what makes the old native id unusable; a
-    // plain resume would keep the stale transcript.
+    // Replace under the registry's per-id lock. Leaving a native session
+    // cancels unfinished work but does not revoke its resume id.
     const rebuild = async (): Promise<void> => {
-      await this.registry.close(sessionID);
       live = await this.registry.get(
         sessionID,
         directory,
         this.modelId,
         sessionTools,
         preamble,
+        { replace: live },
       );
-      live.markNativeEmpty();
     };
     if (verdict !== "same" && previous.length > 0 && !nativeCheckpoint) {
       // OpenCode rewrote the history (compaction, rewind, or a restored
@@ -406,7 +405,9 @@ export class MuseLanguageModel implements LanguageModelV3 {
     // resumed session already holds the digest. An untrusted checkpoint (a
     // rewind, or a legacy digest reseed) is different: the digest is history
     // that the full seed must carry, so the baseline stays at the last user.
-    if (nativeCheckpoint && checkpointIndex >= 0) baseline = checkpointIndex + 1;
+    if (nativeCheckpoint && checkpointIndex >= 0) {
+      baseline = justCompacted ? checkpointIndex + 1 : Math.max(baseline, checkpointIndex + 1);
+    }
     let fresh = options.prompt.slice(baseline);
 
     // Audio transcription is async and renders are synchronous, so prewarm
@@ -484,7 +485,6 @@ export class MuseLanguageModel implements LanguageModelV3 {
     if (
       !live.hasActiveTurn &&
       deliveringUser &&
-      !live.nativeCheckpoint &&
       (historyState.compactionPending || historyState.pressure || historyState.agentSwitch)
     ) {
       await rebuild();
@@ -694,7 +694,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
         // The preamble is hashed in `seedSettings`, so the identity covers it
         // once. Hashing the prepended string as well would make one field
         // describe a different string than `renderedChars` (L4).
-        const prepend = live.consumePreamble(preamble);
+        const prepend = pendingPreamble;
         const text = prepend.length > 0 ? `${prepend}\n\n${body}` : body;
         const turnId = `muse_turn_${Date.now()}_${Math.random().toString(36).slice(2)}`;
         const startAt = Date.now();
@@ -723,6 +723,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
             },
           });
           admitMs = Date.now() - startAt;
+          live.consumePreamble(preamble);
           live.setActiveTurn(true, turnId);
           // A cancel that landed between the ack and this line found no active
           // turn to interrupt; the turn is active now, so stop it here.
@@ -730,7 +731,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
         } catch (error) {
           // Cancelled before the ack: the adapter retired the turn it had
           // admitted, so this step has nothing left to fail.
-          if (!signal.aborted) throw error;
+          if (!signal.aborted || live.isFresh) throw error;
         }
       }
     } else if (live.unresolvedHandedOff().length > 0) {

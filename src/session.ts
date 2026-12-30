@@ -600,10 +600,15 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     });
     // A failed construction starts fresh with a new command id: reusing one is
     // a protocol error, and a missing source must not take the chat down.
-    const startFresh = () =>
-      host.connection.command("session/start", startParams(), {
-        commandId: host.connection.mintCommandId(),
-      });
+    const startFresh = async (id: string) => {
+      try {
+        return await host.connection.command("session/start", startParams(), { commandId: id });
+      } catch (error) {
+        // No session exists to own the listener if construction failed.
+        await bridgeServer?.close().catch(() => undefined);
+        throw error;
+      }
+    };
 
     let result: Record<string, unknown>;
     let resumeOutcome: "started" | "resumed" | "resume_fallback" = "started";
@@ -623,11 +628,11 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
         // The retained session is gone (pruned, or a different host). The
         // fallback is a fresh native session, not a resume: callers must seed
         // the whole prompt instead of sending the tail as a delta.
-        result = await startFresh();
+        result = await startFresh(host.connection.mintCommandId());
         resumeOutcome = "resume_fallback";
       }
     } else {
-      result = await host.connection.command("session/start", startParams(), { commandId });
+      result = await startFresh(commandId);
     }
 
     const session = result?.session as Record<string, unknown> | undefined;

@@ -6,7 +6,7 @@ import type { HistoryInput } from "./history.js";
 import type { HistoryCompactedEvent } from "./session.js";
 import type { TruncationKind } from "./transcript.js";
 import { StreamConverter } from "./convert.js";
-import { sha256 } from "./fingerprint.js";
+import { firstDivergence, sha256 } from "./fingerprint.js";
 import { openJournal, type Journal, type JournalCall } from "./journal.js";
 import { appendLedgerRow, appendUsage, type HistoryRow } from "./usage-ledger.js";
 import {
@@ -41,6 +41,11 @@ export interface ToolDefinition {
 export interface SessionStore {
   get(key: string): Promise<string | undefined>;
   set(key: string, value: string): Promise<void>;
+}
+
+interface OpenHistory {
+  readonly fingerprints?: readonly string[];
+  readonly replace?: LiveSession;
 }
 
 /** The compaction hook's native window, kept until the next primary request. */
@@ -371,8 +376,8 @@ export class LiveSession {
    * The session-state half of `HistoryInput`, snapshotted before a rebuild
    * this step may trigger replaces this session: the rebuilt session's own
    * flags would erase the cause (Muse compaction, pressure, agent switch)
-   * the seed must be named after. A native checkpoint suppresses all three
-   * here, once: rebuilding it would close the session holding the history.
+   * the seed must be named after. A native checkpoint can preserve history,
+   * but cannot displace a previous agent's held instructions.
    */
   historyState(
     preamble: string,
@@ -387,7 +392,7 @@ export class LiveSession {
       resumeFallback: this.resumeFallback,
       compactionPending: checkpoint ? false : this.compactionPendingValue,
       pressure: checkpoint ? false : this.pressureReseed,
-      agentSwitch: !checkpoint && this.preambleSwitchPending(preamble),
+      agentSwitch: this.preambleSwitchPending(preamble),
     };
   }
 
@@ -1166,8 +1171,8 @@ function parseFingerprints(raw: string | undefined): string[] {
   if (raw === undefined) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((value): value is string => typeof value === "string")
+    return Array.isArray(parsed) && parsed.every((value) => typeof value === "string")
+      ? parsed
       : [];
   } catch {
     return [];
@@ -1179,7 +1184,6 @@ function parseFingerprints(raw: string | undefined): string[] {
  */
 export class MuseSessionRegistry {
   private readonly sessions = new Map<string, LiveSession>();
-  private readonly transcriptBySession = new Map<string, string[]>();
   private readonly compactionBySession = new Map<string, string[]>();
   /** Sessions whose next primary request is the checkpoint the hook supplied. */
   private readonly nativeCompactions = new Map<string, NativeCompactionMarker>();
@@ -1281,12 +1285,6 @@ export class MuseSessionRegistry {
   }
 
   /**
-   * Persist the visible transcript the native session now matches.
-   *
-   * The store is best-effort: losing the map only costs a full reseed on the
-   * next start, while failing the request would lose the turn.
-   */
-  /**
    * Persist whether a non-empty preamble was delivered to this session.
    * Best-effort like the transcript map: losing it costs one redundant
    * preamble after the next restart (or, for an agent switched to empty
@@ -1309,13 +1307,25 @@ export class MuseSessionRegistry {
     live: LiveSession,
     fingerprints: readonly string[],
   ): Promise<void> {
-    await this.rememberTranscript(sessionID, fingerprints);
-    await this.rememberDeliveredPreamble(sessionID, live.deliveredPreambleNonEmpty);
+    await this.serial(sessionID, async () => {
+      if (this.sessions.get(sessionID) !== live) return;
+      live.setTranscriptFingerprints(fingerprints);
+      if (!this.store) return;
+      // Publish the id last. A replacement interrupted before admission must
+      // never leave a resumable empty session paired with the old transcript.
+      try {
+        await this.store.set(storeKey(sessionID, ":transcript"), JSON.stringify(fingerprints));
+        const lane = this.promptDeliveryValue === "pass" ? "native" : "1";
+        await this.store.set(storeKey(sessionID, ":preamble"), live.deliveredPreambleNonEmpty ? lane : "");
+        await this.store.set(storeKey(sessionID), live.muse.nativeSessionId);
+      } catch {
+        await this.store.set(storeKey(sessionID), "").catch(() => undefined);
+      }
+    });
   }
 
   async rememberTranscript(sessionID: string, fingerprints: readonly string[]): Promise<void> {
     const copy = [...fingerprints];
-    this.transcriptBySession.set(sessionID, copy);
     this.sessions.get(sessionID)?.setTranscriptFingerprints(copy);
     await this.store?.set(storeKey(sessionID, ":transcript"), JSON.stringify(copy)).catch(() => undefined);
   }
@@ -1359,14 +1369,17 @@ export class MuseSessionRegistry {
     model?: string,
     tools?: ReadonlyArray<ToolDefinition>,
     developerPrompt?: string,
+    history?: OpenHistory,
   ): Promise<LiveSession> {
-    // Serialize per opencode id. The body's `sessions.get` check and its later
-    // `sessions.set` straddle awaits, so two concurrent callers both opened a
-    // native session for one key and the second silently replaced the first.
-    const prev = this.getChains.get(openCodeSessionId);
-    const run = (prev ?? Promise.resolve()).then(() =>
-      this.getInner(openCodeSessionId, cwd, model, tools, developerPrompt),
+    return this.serial(openCodeSessionId, () =>
+      this.getInner(openCodeSessionId, cwd, model, tools, developerPrompt, history),
     );
+  }
+
+  // Keep a late step write from republishing an id during its replacement.
+  private async serial<T>(openCodeSessionId: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.getChains.get(openCodeSessionId);
+    const run = (prev ?? Promise.resolve()).then(work);
     const tail = run.then(
       () => undefined,
       () => undefined,
@@ -1395,9 +1408,13 @@ export class MuseSessionRegistry {
      * current preamble no longer matches (see `evidence/measurements.md`).
      */
     developerPrompt?: string,
+    history?: OpenHistory,
   ): Promise<LiveSession> {
     const existing = this.sessions.get(openCodeSessionId);
-    if (existing) {
+    if (history?.replace && existing !== history.replace) {
+      throw new Error("Muse session changed during history replacement");
+    }
+    if (existing && !history?.replace) {
       if (existing.muse.hostExited === true) {
         // Its native session is durable and idle on the host; the stored id is
         // what the reopen resumes. Closing here only releases local state.
@@ -1417,7 +1434,33 @@ export class MuseSessionRegistry {
       }
     }
 
-    const own = await this.store?.get(storeKey(openCodeSessionId));
+    const key = storeKey(openCodeSessionId);
+    let own = (await this.store?.get(key)) || undefined;
+    let transcript = own ? parseFingerprints(await this.store?.get(`${key}:transcript`)) : [];
+    let compactions = own ? parseFingerprints(await this.store?.get(`${key}:compaction`)) : [];
+    const stored = own ? await this.store?.get(`${key}:preamble`) : undefined;
+    // Check cold rewinds before session/resume. A digest appearing somewhere
+    // in a divergent prompt does not prove that the rest of it is unchanged.
+    const coldRewrite = own && history?.fingerprints && (
+      transcript.length === 0 || firstDivergence(transcript, history.fingerprints) !== -1 ||
+      (stored && !developerPrompt?.trim()) ||
+      (stored === "native" && this.promptDeliveryValue !== "pass")
+    );
+    const retired = history?.replace?.muse.nativeSessionId ?? (coldRewrite ? own : undefined);
+    if (retired !== undefined) {
+      // stop:true cancels work; the host can still resume a stopped session.
+      // Invalidate durably before leave, inside the same per-id open chain.
+      await this.store?.set(key, "");
+      this.nativeCompactions.delete(openCodeSessionId);
+      this.sessions.delete(openCodeSessionId);
+      await history?.replace?.close();
+      await this.store?.set(`${key}:transcript`, "[]");
+      await this.store?.set(`${key}:compaction`, "[]");
+      await this.store?.set(`${key}:preamble`, "");
+      own = undefined;
+      transcript = [];
+      compactions = [];
+    }
 
     // The bridge is asked for its tool list during `session/start`, before the
     // LiveSession exists, so the list lives in a box the session later updates
@@ -1477,6 +1520,10 @@ export class MuseSessionRegistry {
       containment: this.containmentModeValue,
       toolBridge: bridge,
     });
+    if (retired !== undefined && (muse.nativeSessionId === retired || muse.resumeOutcome === "resumed")) {
+      await muse.close();
+      throw new Error("Muse did not start a fresh session for replacement history");
+    }
     // A resume carrying a developer prompt replaces the stored one (measured
     // 2026-12-22, three reps: start canary A, resume canary B, answer B), so
     // on the native lane a resumed session holds the current preamble exactly
@@ -1496,9 +1543,6 @@ export class MuseSessionRegistry {
       this.journalFor(openCodeSessionId),
     );
     live.onTurnTerminal = this.turnObserverValue;
-    const transcript = parseFingerprints(await this.store?.get(storeKey(openCodeSessionId, ":transcript")));
-    const compactions = parseFingerprints(await this.store?.get(storeKey(openCodeSessionId, ":compaction")));
-    this.transcriptBySession.set(openCodeSessionId, transcript);
     this.compactionBySession.set(openCodeSessionId, compactions);
     live.setTranscriptFingerprints(transcript);
     live.setCompactionFingerprints(compactions);
@@ -1509,10 +1553,8 @@ export class MuseSessionRegistry {
     // preamble needs no restore: on the pass lane the resume installs it,
     // on the flattened lane it is resent once (see deliveredPreambleNonEmpty).
     if (muse.resumeOutcome === "resumed") {
-      const stored = await this.store?.get(storeKey(openCodeSessionId, ":preamble"));
       const current = developerPrompt?.trim() ?? "";
-      // Any non-empty stored value counts: current writes store "1", older
-      // builds stored the preamble hash.
+      // Older builds stored a hash or "1". Every non-empty value counts.
       if (stored && current.length === 0) {
         live.restoreUndeliveredPreamble();
       }
@@ -1520,7 +1562,7 @@ export class MuseSessionRegistry {
       await this.rememberDeliveredPreamble(openCodeSessionId, live.deliveredPreambleNonEmpty);
     }
     this.sessions.set(openCodeSessionId, live);
-    if (this.store) {
+    if (this.store && !history) {
       await this.store.set(storeKey(openCodeSessionId), live.muse.nativeSessionId).catch(() => undefined);
     }
     return live;
