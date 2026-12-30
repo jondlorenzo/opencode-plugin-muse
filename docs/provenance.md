@@ -192,7 +192,7 @@ call IDs. Two independent clean builds produced the same 220 files:
 4aa37219fad474fddd3a4db6288cacb86396ebf58838dc41c29429cca92dcf4c
 ```
 
-The 1.5.1 candidate adds an internal environment helper for Muse processes
+The 1.5.1 release adds an internal environment helper for Muse processes
 and changes allowance warnings and diagnostics. The provider build produces
 224 files with the same dependency versions:
 
@@ -200,7 +200,15 @@ and changes allowance warnings and diagnostics. The provider build produces
 0d54493e846cf37ed18f794a00799523193751529958a865055015c81ffdd72d
 ```
 
-`bash scripts/repro.sh` checks this hash for 1.5.1. The release gate also
+The Ember 1.1 display name change preserves the `muse` provider ID,
+`Muse Agent` provider name and `muse-ember-1.1` model ID. The provider
+build still produces 224 files:
+
+```text
+15b83280a1e1dd44c803bca1260afdd1c2daf4bf6842dbfa6365ac0b4ee3d391
+```
+
+`bash scripts/repro.sh` checks this hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.
 

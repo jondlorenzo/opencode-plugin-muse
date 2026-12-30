@@ -89,6 +89,7 @@ const PROVIDER_API_KEY = "muse-code";
 const MODEL_NAMES: Readonly<Record<string, string>> = {
   "muse-wonder-1.0": "Muse Wonder",
   "muse-ember-1.0": "Muse Ember",
+  "muse-ember-1.1": "Muse Ember 1.1",
   "muse-spark-1.3": "Muse Spark 1.3",
   "muse-spark-1.2": "Muse Spark 1.2",
 };

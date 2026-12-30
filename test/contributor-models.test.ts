@@ -110,12 +110,13 @@ describe("toModelInfo", () => {
     expect(info).not.toHaveProperty("canonical");
   });
 
-  test("names contributor entries the way models.dev does", () => {
+  test("uses friendly model names and labels Contributor entries", () => {
     const name = (modelId: string) =>
       toModelInfo(providerID, { modelId, displayLabel: modelId }).name;
     expect(name("muse-spark-1.3")).toBe("Muse Spark 1.3");
     expect(name("muse-spark-1.3-contributor")).toBe("Muse Spark 1.3 Contributor");
     expect(name("muse-ember-1.0")).toBe("Muse Ember");
+    expect(name("muse-ember-1.1")).toBe("Muse Ember 1.1");
   });
 
   // A subscription covers usage, so opencode's ChatGPT and Claude Agent

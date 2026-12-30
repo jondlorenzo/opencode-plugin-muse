@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# 1.5.1: Muse child environments and allowance warnings. Earlier hashes: docs/provenance.md.
-EXPECTED=0d54493e846cf37ed18f794a00799523193751529958a865055015c81ffdd72d
+# Ember 1.1 picker label. Earlier hashes: docs/provenance.md.
+EXPECTED=15b83280a1e1dd44c803bca1260afdd1c2daf4bf6842dbfa6365ac0b4ee3d391
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 
