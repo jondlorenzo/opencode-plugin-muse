@@ -11,6 +11,11 @@ import { ledgerProblems, scanSource, scanTree } from "../scripts/skip-ledger.js"
 const ROOT = join(import.meta.dir, "..");
 
 describe("skip ledger", () => {
+  test("an early platform return cannot count as a passing test", () => {
+    expect(scanSource('if (process.platform === "win32") return;')).toEqual([
+      "silent platform return: use test.skipIf",
+    ]);
+  });
   test("the tree declares every skip it has, and every entry is live", () => {
     expect(ledgerProblems(scanTree(ROOT))).toEqual([]);
   });

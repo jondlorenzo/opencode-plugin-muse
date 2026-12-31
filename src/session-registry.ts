@@ -1,12 +1,12 @@
-import type { LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
+import type { LanguageModelV3Prompt, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
 import type { HarnessEvent, HarnessFailure, HarnessToolBridge, HarnessToolResult } from "./contract/index.js";
 import type { LanguageAdapter, LanguageSession } from "./language.js";
 import type { Action, Level, RenderMemory } from "./render-plan.js";
 import type { HistoryInput } from "./history.js";
-import type { HistoryCompactedEvent } from "./session.js";
+import { bounded, DEFAULT_ACK_DEADLINE_MS, type HistoryCompactedEvent } from "./session.js";
 import type { TruncationKind } from "./transcript.js";
 import { StreamConverter } from "./convert.js";
-import { firstDivergence, sha256 } from "./fingerprint.js";
+import { firstDivergence, promptContainsCompactionFingerprint, sha256, stableStringify } from "./fingerprint.js";
 import { openJournal, type Journal, type JournalCall } from "./journal.js";
 import { appendLedgerRow, appendUsage, type HistoryRow } from "./usage-ledger.js";
 import {
@@ -37,6 +37,10 @@ export interface ToolDefinition {
   readonly inputSchema: Record<string, unknown>;
 }
 
+function toolFingerprint(tools: readonly ToolDefinition[]): string {
+  return sha256(stableStringify([...tools].sort((a, b) => a.name.localeCompare(b.name))));
+}
+
 /** Durable OpenCode session id -> native Muse session id mapping. */
 export interface SessionStore {
   get(key: string): Promise<string | undefined>;
@@ -44,8 +48,11 @@ export interface SessionStore {
 }
 
 interface OpenHistory {
+  readonly signal?: AbortSignal;
   readonly fingerprints?: readonly string[];
+  readonly nativeWindow?: LanguageModelV3Prompt;
   readonly replace?: LiveSession;
+  readonly refresh?: LiveSession;
 }
 
 /** The compaction hook's native window, kept until the next primary request. */
@@ -266,6 +273,7 @@ export class LiveSession {
   private queue: LanguageModelV3StreamPart[] = [];
   private turnActive = false;
   private currentTurnId: string | null = null;
+  private lastTerminalId: string | null = null;
   private stepAborted = false;
   private stepEnded = false;
   private lastPromptLength = 0;
@@ -298,6 +306,7 @@ export class LiveSession {
   private restoredUndeliveredPreamble = false;
   private fresh = true;
   private model: string | null;
+  private readonly openedTools: string;
   private nativeHasHistoryValue: boolean;
   private stepNumber = 0;
   private stepSeed: "delta" | "full" = "delta";
@@ -493,6 +502,7 @@ export class LiveSession {
     this.nativeHasHistoryValue = nativeHasHistory;
     this.muse = muse;
     this.model = muse.info.model;
+    this.openedTools = toolFingerprint(toolsRef.current);
     this.preamble = developerPrompt.trim();
     this.nativePreambleHash =
       nativeDeveloperPrompt && this.preamble.length > 0 ? sha256(this.preamble) : "";
@@ -516,6 +526,12 @@ export class LiveSession {
    */
   setTools(tools: ReadonlyArray<ToolDefinition>): void {
     this.toolsRef.current = [...tools];
+  }
+
+  // The bridge checks current permissions on every call. Muse itself caches
+  // the definitions it saw on open, even if a continuation changed the list.
+  needsToolRefresh(tools: readonly ToolDefinition[]): boolean {
+    return !this.hasActiveTurn && !this.pendingCount() && this.openedTools !== toolFingerprint(tools);
   }
 
   get promptLength(): number {
@@ -642,6 +658,8 @@ export class LiveSession {
   }
 
   setActiveTurn(value: boolean, turnId?: string): void {
+    // A terminal can arrive before the acknowledgement of the same start.
+    if (value && turnId === this.lastTerminalId) return;
     // A new turn starts a new tool-call count.
     if (value && !this.turnActive) this.turnToolCalls = 0;
     this.turnActive = value;
@@ -652,11 +670,24 @@ export class LiveSession {
    * Switch the standing model. A no-op when the session already uses it, so a
    * step never pays for a redundant host command.
    */
-  async setModel(model: string): Promise<void> {
+  async setModel(model: string, signal?: AbortSignal): Promise<void> {
+    if (this.switching) throw new Error("Muse model switch still pending");
     if (this.model === model) return;
-    await this.muse.setModel(model);
-    this.model = model;
+    // Cancelling the wait cannot undo a model change already sent to Muse.
+    // Keep the old model unavailable until its replacement has settled.
+    this.switching = true;
+    const update = async () => {
+      try {
+        await this.muse.setModel(model);
+        this.model = model;
+      } finally {
+        this.switching = false;
+      }
+    };
+    await bounded(update(), this.muse.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, signal, "session/setModel");
   }
+
+  private switching = false;
 
   pendingCount(): number {
     return this.pending.size;
@@ -695,6 +726,7 @@ export class LiveSession {
           this.stepServedModel = this.muse.servedModelForTurn(
             event.turn.nativeRef.id ?? event.turn.id,
           );
+          this.lastTerminalId = event.turn.id;
           this.setActiveTurn(false);
           if (event.turn.status === "failed") {
             this.terminalError = new Error(event.failure?.message ?? "Muse turn failed");
@@ -1155,6 +1187,10 @@ export class LiveSession {
     this.closed = true;
     if (this.parkTimer) clearTimeout(this.parkTimer);
     this.clearPending(new Error("Session closed"));
+    if (this.controller) {
+      this.terminalError = new Error("Muse session closed during the step");
+      this.endStep("stop");
+    }
     await this.muse.close();
   }
 }
@@ -1192,6 +1228,11 @@ export class MuseSessionRegistry {
   private promptDeliveryValue: PromptDelivery = "unknown";
   private containmentModeValue: "strict" | "warn" | "off" = "warn";
   private turnObserverValue: ((failure: HarnessFailure | null) => void) | undefined;
+  private uses = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private retiring: Promise<void> | undefined;
+  private readonly lifetime = new AbortController();
+  private readonly rebuild = new Set<string>();
 
   constructor(
     adapter: LanguageAdapter,
@@ -1203,6 +1244,7 @@ export class MuseSessionRegistry {
      * rule that an offline test must not write durable state.
      */
     journalFactory?: (sessionID: string) => Journal | undefined,
+    private readonly idleMs = 10 * 60_000,
   ) {
     this.adapter = adapter;
     this.store = store;
@@ -1211,6 +1253,64 @@ export class MuseSessionRegistry {
       (store === undefined || process.env.NODE_ENV === "test"
         ? undefined
         : (sessionID: string) => openJournal(sessionID));
+  }
+
+  /** Hold the host through admission and through a utility turn's entire lifetime. */
+  async withHost<T>(work: () => Promise<T>): Promise<T> {
+    this.uses++;
+    clearTimeout(this.idleTimer);
+    try {
+      await this.retiring;
+      this.lifetime.signal.throwIfAborted();
+      return await work();
+    } finally {
+      this.uses--;
+      this.armIdle();
+    }
+  }
+
+  private armIdle(): void {
+    if (this.lifetime.signal.aborted || this.retiring || this.uses || !this.adapter.close) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      if (this.lifetime.signal.aborted || this.uses) return;
+      if (this.getChains.size || [...this.sessions.values()].some(s => s.hasActiveTurn || s.pendingCount())) {
+        this.armIdle();
+        return;
+      }
+      this.retiring = this.retire().catch(error => {
+        console.warn("[opencode-muse] idle close failed:", error);
+      }).finally(() => { this.retiring = undefined; });
+    }, this.idleMs);
+    this.idleTimer.unref?.();
+  }
+
+  private async retire(): Promise<void> {
+    const sessions = [...this.sessions.values()];
+    for (const [id, live] of this.sessions) {
+      if (!live.nativeCheckpoint && (live.compactionPending || live.pressureReseed)) this.rebuild.add(id);
+    }
+    this.sessions.clear();
+    this.journals.clear();
+    this.compactionBySession.clear();
+    // A wedged host cannot acknowledge session/leave. Close the transport
+    // first, using the SDK's bounded shutdown, then release local bridges.
+    try {
+      await this.adapter.close?.();
+    } finally {
+      await Promise.allSettled(sessions.map(session => session.close()));
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.lifetime.abort(new Error("Muse Location disposed"));
+    clearTimeout(this.idleTimer);
+    await this.retiring;
+    try {
+      await (this.adapter.dispose?.() ?? this.adapter.close?.());
+    } finally {
+      await this.closeAll();
+    }
   }
 
   /** The journal for one OpenCode session, created on first use. */
@@ -1255,16 +1355,15 @@ export class MuseSessionRegistry {
    */
   setTurnObserver(observer: (failure: HarnessFailure | null) => void): void {
     this.turnObserverValue = observer;
-    for (const session of this.sessions.values()) session.onTurnTerminal = observer;
   }
 
   /**
    * One tiny throwaway turn that proves `developerPrompt` reached the model.
    * It never touches a user's live session. Callers decide when to spend it.
    */
-  async probeDeveloperPrompt(canary: string, model?: string): Promise<boolean> {
+  async probeDeveloperPrompt(canary: string, model?: string, cwd = process.cwd()): Promise<boolean> {
     const response = await this.runOnce(
-      process.cwd(),
+      cwd,
       [{ type: "text", text: PROBE_QUESTION }],
       undefined,
       [],
@@ -1272,11 +1371,6 @@ export class MuseSessionRegistry {
       probeInstruction(canary),
     );
     return probeSucceeded(response.text, canary);
-  }
-
-  /** Read the Muse model catalog through the session's host. */
-  async listModels(): Promise<Array<Record<string, unknown>>> {
-    return this.adapter.listModels();
   }
 
   /**
@@ -1366,31 +1460,33 @@ export class MuseSessionRegistry {
     developerPrompt?: string,
     history?: OpenHistory,
   ): Promise<LiveSession> {
+    const signal = history?.signal ? AbortSignal.any([history.signal, this.lifetime.signal]) : this.lifetime.signal;
     return this.serial(openCodeSessionId, () =>
-      this.getInner(openCodeSessionId, cwd, model, tools, developerPrompt, history),
-    );
+      this.getInner(openCodeSessionId, cwd, signal, model, tools, developerPrompt, history), signal);
   }
 
   // Keep a late step write from republishing an id during its replacement.
-  private async serial<T>(openCodeSessionId: string, work: () => Promise<T>): Promise<T> {
+  private async serial<T>(openCodeSessionId: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const prev = this.getChains.get(openCodeSessionId);
-    const run = (prev ?? Promise.resolve()).then(work);
+    const wait = prev && signal ? bounded(prev, DEFAULT_ACK_DEADLINE_MS, signal, "session queue") : prev;
+    const run = (wait ?? Promise.resolve()).then(work);
+    // A cancelled waiter returns immediately. Its successor must still
+    // wait for the original owner before touching the same native session.
     const tail = run.then(
       () => undefined,
-      () => undefined,
+      () => prev,
     );
     this.getChains.set(openCodeSessionId, tail);
-    try {
-      return await run;
-    } finally {
-      // Only the last waiter clears the slot; a later `get` chains on `tail`.
+    void tail.then(() => {
       if (this.getChains.get(openCodeSessionId) === tail) this.getChains.delete(openCodeSessionId);
-    }
+    });
+    return run;
   }
 
   private async getInner(
     openCodeSessionId: string,
     cwd: string,
+    signal: AbortSignal,
     model?: string,
     /**
      * The tools this session's next step offers; the bridge serves them.
@@ -1405,11 +1501,19 @@ export class MuseSessionRegistry {
     developerPrompt?: string,
     history?: OpenHistory,
   ): Promise<LiveSession> {
+    if (this.retiring) await this.retiring;
+    signal.throwIfAborted();
     const existing = this.sessions.get(openCodeSessionId);
-    if (history?.replace && existing !== history.replace) {
+    const refresh = history?.refresh;
+    if ((history?.replace || refresh) && existing !== (history?.replace ?? refresh)) {
       throw new Error("Muse session changed during history replacement");
     }
-    if (existing && !history?.replace) {
+    if (refresh) {
+      if (refresh.hasActiveTurn || refresh.pendingCount()) throw new Error("Muse session became busy during tool refresh");
+      this.sessions.delete(openCodeSessionId);
+      await refresh.close();
+      signal.throwIfAborted();
+    } else if (existing && !history?.replace) {
       if (existing.muse.hostExited === true) {
         // Its native session is durable and idle on the host; the stored id is
         // what the reopen resumes. Closing here only releases local state.
@@ -1423,25 +1527,34 @@ export class MuseSessionRegistry {
         await existing.muse.hostEnding.catch(() => undefined);
         void existing.close();
       } else {
+        if (model !== undefined) await existing.setModel(model, signal);
+        signal.throwIfAborted();
         if (tools !== undefined) existing.setTools(tools);
-        if (model !== undefined) await existing.setModel(model);
         return existing;
       }
     }
 
+    // Refresh the prompt policy before deciding whether a stored session can resume.
+    if (this.adapter.ready) await bounded(this.adapter.ready(), DEFAULT_ACK_DEADLINE_MS, signal, "host startup");
     const key = storeKey(openCodeSessionId);
-    let own = (await this.store?.get(key)) || undefined;
-    let transcript = own ? parseFingerprints(await this.store?.get(`${key}:transcript`)) : [];
-    let compactions = own ? parseFingerprints(await this.store?.get(`${key}:compaction`)) : [];
+    let own = refresh?.muse.nativeSessionId ?? ((await this.store?.get(key)) || undefined);
+    let transcript = refresh ? [...refresh.transcriptFingerprints] : own ? parseFingerprints(await this.store?.get(`${key}:transcript`)) : [];
+    let compactions = refresh ? [...refresh.compactionFingerprints] : own ? parseFingerprints(await this.store?.get(`${key}:compaction`)) : [];
     const stored = own ? await this.store?.get(`${key}:preamble`) : undefined;
     // Check cold rewinds before session/resume. A digest appearing somewhere
     // in a divergent prompt does not prove that the rest of it is unchanged.
+    // An idle close between the hook and the next user message must preserve
+    // the hook's one-use checkpoint. An older digest alone never qualifies.
+    const marker = this.nativeCompactions.get(openCodeSessionId);
+    const checkpoint = marker && history?.nativeWindow && compactions.includes(marker.fingerprint) &&
+      promptContainsCompactionFingerprint(history.nativeWindow, marker.fingerprint);
     const coldRewrite = own && history?.fingerprints && (
-      transcript.length === 0 || firstDivergence(transcript, history.fingerprints) !== -1 ||
+      transcript.length === 0 || (!checkpoint && firstDivergence(transcript, history.fingerprints) !== -1) ||
       (stored && !developerPrompt?.trim()) ||
       (stored === "native" && this.promptDeliveryValue !== "pass")
     );
-    const retired = history?.replace?.muse.nativeSessionId ?? (coldRewrite ? own : undefined);
+    const retired = history?.replace?.muse.nativeSessionId ??
+      (coldRewrite || (!checkpoint && this.rebuild.has(openCodeSessionId)) ? own : undefined);
     if (retired !== undefined) {
       // stop:true cancels work; the host can still resume a stopped session.
       // Invalidate durably before leave, inside the same per-id open chain.
@@ -1506,7 +1619,9 @@ export class MuseSessionRegistry {
     // preamble; an unverified host gets the preamble and no duplicate native
     // copy. Unknown is treated as unverified.
     const nativePrompt = decidePromptPolicy(this.promptDeliveryValue).nativeDeveloperPrompt;
+    signal.throwIfAborted();
     const muse = await this.adapter.openSession({
+      signal,
       sessionId: openCodeSessionId,
       cwd,
       ...(model === undefined ? {} : { model }),
@@ -1517,6 +1632,10 @@ export class MuseSessionRegistry {
       containment: this.containmentModeValue,
       toolBridge: bridge,
     });
+    if (signal.aborted) {
+      await muse.close();
+      signal.throwIfAborted();
+    }
     if (retired !== undefined && (muse.nativeSessionId === retired || muse.resumeOutcome === "resumed")) {
       await muse.close();
       throw new Error("Muse did not start a fresh session for replacement history");
@@ -1539,10 +1658,15 @@ export class MuseSessionRegistry {
       this.containmentModeValue === "strict",
       this.journalFor(openCodeSessionId),
     );
-    live.onTurnTerminal = this.turnObserverValue;
+    live.onTurnTerminal = failure => {
+      this.armIdle();
+      this.turnObserverValue?.(failure);
+    };
+    this.rebuild.delete(openCodeSessionId);
     this.compactionBySession.set(openCodeSessionId, compactions);
     live.setTranscriptFingerprints(transcript);
     live.setCompactionFingerprints(compactions);
+    if (refresh?.nativeCheckpoint && live.resumed) live.markNativeCheckpoint();
     // Restore the one bit that matters across a restart: a preamble was
     // delivered, but the current agent provided none, so the clearance is
     // still owed. A fresh native session instead overwrites the flag with
@@ -1575,16 +1699,24 @@ export class MuseSessionRegistry {
     await this.getChains.get(openCodeSessionId);
     const live = this.sessions.get(openCodeSessionId);
     this.nativeCompactions.delete(openCodeSessionId);
+    this.compactionBySession.delete(openCodeSessionId);
+    this.journals.delete(openCodeSessionId);
     if (!live) return;
     this.sessions.delete(openCodeSessionId);
     await live.close();
   }
 
   async closeAll(): Promise<void> {
+    clearTimeout(this.idleTimer);
+    await this.retiring;
     await Promise.all([...this.getChains.values()]);
-    for (const session of this.sessions.values()) await session.close();
+    const sessions = [...this.sessions.values()];
     this.sessions.clear();
+    this.compactionBySession.clear();
+    this.journals.clear();
+    this.rebuild.clear();
     this.nativeCompactions.clear();
+    await Promise.all(sessions.map(session => session.close()));
   }
 
   /**
@@ -1594,7 +1726,11 @@ export class MuseSessionRegistry {
    * request matches the cached shape; calls are still refused, since the
    * summary prompt must not perform work.
    */
-  async runOnce(
+  async runOnce(...args: Parameters<MuseSessionRegistry["runUtility"]>): Promise<{ text: string; usage: Usage }> {
+    return this.withHost(() => this.runUtility(...args));
+  }
+
+  private async runUtility(
     cwd: string,
     content: Array<{ type: "text"; text: string }>,
     signal?: AbortSignal,
@@ -1602,6 +1738,9 @@ export class MuseSessionRegistry {
     model?: string,
     developerPrompt?: string,
   ): Promise<{ text: string; usage: Usage }> {
+    // One-offs aren't in sessions, so closeAll cannot settle their streams.
+    signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
+    signal.throwIfAborted();
     // Muse's wildcard toolset cannot resolve an empty bridge (measured live:
     // "invalid run configuration: unknown tool `mcp__opencode__*`"), which
     // broke every tool-less one-off, probe included. Register one inert tool
@@ -1619,6 +1758,7 @@ export class MuseSessionRegistry {
     const session = await this.adapter.openSession({
       sessionId: `oneoff_${Date.now()}_${Math.random().toString(36).slice(2)}`,
       cwd,
+      signal,
       ...(model === undefined ? {} : { model }),
       ...(developerPrompt === undefined ? {} : { developerPrompt }),
       toolBridge: {
@@ -1630,30 +1770,21 @@ export class MuseSessionRegistry {
       },
     });
     const events: HarnessEvent[] = [];
-    const terminal = new Promise<void>((resolve) => {
-      void (async () => {
-        for await (const event of session.subscribe()) {
-          events.push(event);
-          if (event.type === "turn.terminal") resolve();
-        }
-      })();
-    });
-    await session.startTurn({
-      turnId: `oneoff_turn_${Date.now()}`,
-      message: { content },
-    });
     try {
-      await Promise.race([
-        terminal,
-        new Promise<void>((_, reject) => {
-          const timer = setTimeout(() => reject(new Error("one-off turn timed out")), 120_000);
-          timer.unref?.();
-          signal?.addEventListener("abort", () => {
-            clearTimeout(timer);
-            reject(new Error("aborted"));
-          }, { once: true });
+      signal.throwIfAborted();
+      await bounded(Promise.all([
+        (async () => {
+          for await (const event of session.subscribe()) {
+            events.push(event);
+            if (event.type === "turn.terminal") return;
+          }
+          throw new Error("Muse utility stream closed without a terminal event");
+        })(),
+        session.startTurn({
+          turnId: `oneoff_turn_${Date.now()}`,
+          message: { content },
         }),
-      ]);
+      ]), 120_000, signal, "one-off turn");
     } finally {
       await session.close();
     }

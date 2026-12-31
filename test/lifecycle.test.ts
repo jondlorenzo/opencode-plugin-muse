@@ -107,6 +107,137 @@ function fakeController(): {
 }
 
 describe("MuseHarnessSession construction", () => {
+  test("host death releases a leave listener even after the command was accepted", async () => {
+    const dead = new AbortController();
+    const admitted = Promise.withResolvers<void>();
+    const { host } = fakeHost();
+    let detached = false;
+    host.connection.addNotificationListener = () => () => { detached = true; };
+    host.connection.command = async (method, _, opts) => {
+      if (method === "session/start") return { session: { sessionId: "native" } };
+      admitted.resolve();
+      return { commandId: opts?.commandId, status: "accepted" };
+    };
+    const session = await MuseHarnessSession.create({ ...host, stopped: dead.signal }, { sessionId: "oc", cwd: "/tmp" });
+    const closing = session.close();
+    await admitted.promise;
+    dead.abort();
+    await closing;
+    expect(detached).toBe(true);
+  });
+
+  test("a late start reply cannot release an id another session owns", async () => {
+    const { host } = fakeHost();
+    const ctrl = new AbortController();
+    const gate = Promise.withResolvers<Record<string, unknown>>();
+    let leaves = 0;
+    host.connection.command = async method => {
+      if (method === "session/start") return gate.promise;
+      if (method === "session/leave") leaves++;
+      return { session: { sessionId: "native" } };
+    };
+    const first = MuseHarnessSession.create(host, { sessionId: "a", cwd: "/tmp", signal: ctrl.signal });
+    ctrl.abort();
+    await expect(first).rejects.toThrow("cancelled");
+    const owner = await MuseHarnessSession.create(host, { sessionId: "b", cwd: "/tmp", resumeSessionId: "native" });
+    gate.resolve({ session: { sessionId: "native" } });
+    await Bun.sleep(1);
+    expect(leaves).toBe(0);
+    await owner.close();
+    expect(leaves).toBe(1);
+  });
+
+  test.each(["commandRejected", "sessionInUse", "invalidParams", "methodNotFound", "notFound"])(
+    "resume refusal %s does not start a second session", async kind => {
+      const { host } = fakeHost();
+      const calls: string[] = [];
+      host.connection.command = async method => {
+        calls.push(method);
+        throw Object.assign(new Error(kind), { kind });
+      };
+      await expect(MuseHarnessSession.create(host, {
+        sessionId: "chat", resumeSessionId: "native", cwd: "/tmp",
+      })).rejects.toThrow(kind);
+      expect(calls).toEqual(["session/resume"]);
+    },
+  );
+
+  test.each(["released", "failed", "missing", "early"])(
+    "a cancelled resume keeps ownership until matching release: %s", async outcome => {
+      const { host } = fakeHost();
+      const gate = Promise.withResolvers<Record<string, unknown>>();
+      const leaving = Promise.withResolvers<void>();
+      const result = { session: { sessionId: "native" } };
+      let resumes = 0, registrations = 0, leaves = 0;
+      let notify: ((outcome: string) => void) | undefined;
+      let listener: ((e: { sessionId: string; commandId: string; outcome: string }) => void) | undefined;
+      host.connection.addNotificationListener = (method, fn) => {
+        expect(method).toBe("session/leaveCompleted");
+        listener = fn;
+        return () => { listener = undefined; };
+      };
+      host.connection.command = async (method, _, opts) => {
+        if (method === "session/resume") return ++resumes === 1 ? gate.promise : result;
+        if (method !== "session/leave") throw new Error(method);
+        leaves++;
+        const commandId = opts!.commandId!;
+        notify = status => listener?.({ sessionId: "native", commandId, outcome: status });
+        listener?.({ sessionId: "other", commandId, outcome: "released" });
+        listener?.({ sessionId: "native", commandId: "other", outcome: "released" });
+        if (outcome === "early" || leaves > 1) notify("released");
+        leaving.resolve();
+        return { commandId, status: "accepted" };
+      };
+      const owner = { ...host, ackDeadlineMs: 40, registerSink: () => { registrations++; } };
+      const input = { sessionId: "chat", resumeSessionId: "native", cwd: "/tmp" };
+      const ctrl = new AbortController();
+      const first = MuseHarnessSession.create(owner, { ...input, signal: ctrl.signal });
+      ctrl.abort();
+      await expect(first).rejects.toThrow("cancelled");
+      await expect(MuseHarnessSession.create(owner, input)).rejects.toThrow("awaiting release");
+      gate.resolve(result);
+      await leaving.promise;
+      if (outcome !== "early") {
+        await Bun.sleep(1);
+        await expect(MuseHarnessSession.create(owner, input)).rejects.toThrow("awaiting release");
+        if (outcome !== "missing") notify!(outcome);
+      }
+      await Bun.sleep(outcome === "missing" ? 60 : 1);
+      expect(listener).toBeUndefined();
+      expect([resumes, leaves, registrations]).toEqual([1, 1, 0]);
+      if (outcome === "early" || outcome === "released") {
+        const next = await MuseHarnessSession.create(owner, input);
+        expect(next.resumeOutcome).toBe("resumed");
+        await next.close();
+      } else {
+        await expect(MuseHarnessSession.create(owner, input)).rejects.toThrow("awaiting release");
+      }
+    },
+  );
+
+  test.each(["session/start", "session/resume", "hook/list"])(
+    "%s timeout never registers a late result", async phase => {
+      const { host } = fakeHost();
+      const late = Promise.withResolvers<Record<string, unknown>>();
+      const session = { session: { sessionId: "native" } };
+      const calls: string[] = [];
+      let registered = false;
+      host.connection.command = async method => {
+        calls.push(method);
+        return method === phase ? late.promise : session;
+      };
+      host.connection.request = async () => late.promise;
+      await expect(MuseHarnessSession.create({
+        ...host, ackDeadlineMs: 25, registerSink: () => { registered = true; },
+      }, {
+        sessionId: "chat", cwd: "/tmp", resumeSessionId: phase === "session/resume" ? "native" : undefined,
+      })).rejects.toThrow(`${phase} went unanswered`);
+      late.resolve(session);
+      await Bun.sleep(1);
+      expect(registered).toBe(false);
+      expect(calls).toEqual([phase === "session/resume" ? phase : "session/start", "session/leave"]);
+    },
+  );
   test("a fork starts a fresh native session instead of reusing the source id", async () => {
     // A server-side fork inherits the source's MCP bridge, so the registry
     // never issues one: the fork starts fresh and reseeds history as text.
@@ -152,14 +283,14 @@ describe("MuseHarnessSession construction", () => {
     await session.close();
   });
 
-  test("a refused resume reports a fallback instead of swallowing it", async () => {
+  test("a missing native session gets a fresh start and a full seed", async () => {
     const methods: string[] = [];
     const host: SessionHost = {
       connection: {
         mintCommandId: () => `cmd-${methods.length}`,
         command: async (method: string) => {
           methods.push(method);
-          if (method === "session/resume") throw new Error("session is gone");
+          if (method === "session/resume") throw { kind: "sessionNotFound", code: -32020 };
           return { session: { sessionId: "fresh-native", modelId: "muse-spark-1.3" } };
         },
       },
@@ -1866,6 +1997,7 @@ describe("MuseSessionRegistry tools", () => {
   test("a late result from before replacement cannot satisfy a new call", async () => {
     const bridges: HarnessToolBridge[] = [];
     const adapter = new MuseHarnessAdapter();
+    adapter.ready = async () => {}; // The fake sessions below need no installed Muse CLI.
     adapter.openSession = async ({ toolBridge }) => {
       bridges.push(toolBridge!);
       return MuseHarnessSession.fromNativeSession(

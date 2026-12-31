@@ -6,11 +6,12 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import {
+  MAX_CACHED_PDF_EXTRACTIONS,
   MAX_EXTRACTED_PDF_CHARS,
   MAX_STAGED_PDF_BYTES,
   PDF_STAGING_DIR,
@@ -51,6 +52,38 @@ function pointerPath(pointer: string): string {
 }
 
 describe("PDF staging", () => {
+  test("disposing one Location keeps other Locations' files and unowned files", async () => {
+    const [a, b] = await Promise.all([workspace(), workspace()]);
+    const pdf = { mediaType: "application/pdf", data: PDF_BASE64 };
+    const first = pointerPath(stagePdfAttachment(pdf, a)!);
+    const second = pointerPath(stagePdfAttachment(pdf, b)!);
+    purgeStagedPdfs(a);
+    expect(existsSync(first)).toBe(false);
+    expect(existsSync(second)).toBe(true);
+    await mkdir(stagedPdfNames(a), { recursive: true });
+    await writeFile(first, PDF_BYTES);
+    stagePdfAttachment(pdf, a);
+    purgeStagedPdfs(a);
+    expect(existsSync(first)).toBe(true);
+  });
+  test("staged names carry this owner's UUID and purge leaves foreign-owner files", async () => {
+    const ws = await workspace();
+    const pointer = stagePdfAttachment({ mediaType: "application/pdf", data: PDF_BASE64 }, ws);
+    const path = pointerPath(pointer!);
+    const name = basename(path);
+    expect(name).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[0-9a-f]{32}\.pdf$/,
+    );
+    const foreign = join(
+      stagedPdfNames(ws),
+      `00000000-0000-4000-8000-000000000000-${name.slice(37)}`,
+    );
+    await writeFile(foreign, PDF_BYTES);
+    purgeStagedPdfs(ws);
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(foreign)).toBe(true);
+  });
+
   test("a base64 PDF is written read-only and the pointer names it", async () => {
     const ws = await workspace();
     const pointer = stagePdfAttachment(
@@ -248,8 +281,7 @@ describe("PDF deterministic extraction", () => {
     return path;
   }
 
-  test("extracted text rides the turn and the staged path stays named", async () => {
-    if (process.platform === "win32") return; // the fake is a shell script
+  test.skipIf(process.platform === "win32")("extracted text rides the turn and the staged path stays named", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(ws, "printf 'codeword ZEBRA-42\\fsecond page\\n'");
@@ -277,8 +309,7 @@ describe("PDF deterministic extraction", () => {
     expect(turn?.text).toContain("codeword ZEBRA-42");
   });
 
-  test("a failing extractor keeps the staged-path pointer, no text", async () => {
-    if (process.platform === "win32") return;
+  test.skipIf(process.platform === "win32")("a failing extractor keeps the staged-path pointer, no text", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(ws, "exit 3");
@@ -299,8 +330,7 @@ describe("PDF deterministic extraction", () => {
     expect(pointer).toContain("read the file at that path with your file tools");
   });
 
-  test("empty extraction (a scanned PDF) keeps the staged-path pointer", async () => {
-    if (process.platform === "win32") return;
+  test.skipIf(process.platform === "win32")("empty extraction (a scanned PDF) keeps the staged-path pointer", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(ws, "printf '\\f\\n'");
@@ -310,8 +340,7 @@ describe("PDF deterministic extraction", () => {
     expect(pointer).not.toContain("extracted plugin-side");
   });
 
-  test("extraction past the cap is truncated and says so", async () => {
-    if (process.platform === "win32") return;
+  test.skipIf(process.platform === "win32")("extraction past the cap is truncated and says so", async () => {
     const ws = await workspace();
     const part = distinctPart();
     const command = await fakeExtractor(
@@ -322,5 +351,24 @@ describe("PDF deterministic extraction", () => {
     const pointer = stagePdfAttachment(part, ws);
     expect(pointer).toContain("[extracted text stops here");
     expect(pointer!.length).toBeLessThan(MAX_EXTRACTED_PDF_CHARS + 1000);
+  });
+
+  test.skipIf(process.platform === "win32")("an over-capacity batch still extracts every PDF from its snapshot", async () => {
+    const ws = await workspace();
+    const count = MAX_CACHED_PDF_EXTRACTIONS + 1;
+    const parts = Array.from({ length: count }, () => distinctPart());
+    const markerOf = (part: (typeof parts)[number]) => {
+      const match = /doc-(\d+)\.pdf/.exec(part.filename);
+      return `distinct-${match![1]}\n%%EOF`;
+    };
+    const command = await fakeExtractor(ws, 'cat "$2"');
+    const snapshot = await prewarmPdfAttachments(parts, { command, workspace: ws });
+    expect(snapshot.size).toBe(count);
+    for (const part of parts) {
+      expect(stagePdfAttachment(part, ws, snapshot)).toContain(markerOf(part));
+    }
+    // The shared cache kept only the newest cap entries: first evicted, last retained.
+    expect(stagePdfAttachment(parts[0]!, ws)).not.toContain(markerOf(parts[0]!));
+    expect(stagePdfAttachment(parts[count - 1]!, ws)).toContain(markerOf(parts[count - 1]!));
   });
 });

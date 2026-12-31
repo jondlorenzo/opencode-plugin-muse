@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
@@ -108,35 +108,28 @@ export function toolsetObservationFromJsonl(text: string, recordPath: string): T
 
 /** Every `session.jsonl` under a sessions root, newest first. Bounded walk. */
 export function sessionRecords(root: string, maxDepth = 6): string[] {
-  const paths: string[] = [];
+  const records: Array<{ path: string; modified: number }> = [];
   const walk = (dir: string, depth: number): void => {
     if (depth > maxDepth) return;
-    let entries: string[];
+    let entries: Dirent[];
     try {
-      entries = readdirSync(dir);
+      entries = readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const entry of entries) {
-      const full = join(dir, entry);
-      let info;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path, depth + 1);
+      if (entry.name !== "session.jsonl" || !entry.isFile()) continue;
       try {
-        info = statSync(full);
+        records.push({ path, modified: statSync(path).mtimeMs });
       } catch {
-        continue;
+        // The session may have disappeared during the walk.
       }
-      if (info.isDirectory()) walk(full, depth + 1);
-      else if (entry === "session.jsonl") paths.push(full);
     }
   };
   walk(root, 0);
-  return paths.sort((left, right) => {
-    try {
-      return statSync(right).mtimeMs - statSync(left).mtimeMs;
-    } catch {
-      return 0;
-    }
-  });
+  return records.sort((a, b) => b.modified - a.modified).map(record => record.path);
 }
 
 /**

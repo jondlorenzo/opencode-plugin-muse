@@ -52,6 +52,26 @@ async function until(what: string, predicate: () => boolean, ms = 3000): Promise
 }
 
 describe("turn observer", () => {
+  test("a terminal before the start acknowledgement leaves the host idle", async () => {
+    const { registry, model } = productionArm({ answer: "ok" });
+    const live = await registry.get("early", "/tmp");
+    let finish!: () => void;
+    const terminal = new Promise<void>(resolve => { finish = resolve; });
+    registry.setTurnObserver(finish);
+    const start = live.muse.startTurn.bind(live.muse);
+    live.muse.startTurn = async input => {
+      const ack = await start(input);
+      await terminal;
+      return ack;
+    };
+    try {
+      await turn(model, "early");
+      expect(live.hasActiveTurn).toBe(false);
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("an auth failure reaches the observer as auth", async () => {
     const { registry, model } = productionArm({ failTurnClass: "auth" });
     const seen: Array<HarnessFailure | null> = [];

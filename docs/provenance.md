@@ -210,7 +210,29 @@ build still produces 224 files:
 15b83280a1e1dd44c803bca1260afdd1c2daf4bf6842dbfa6365ac0b4ee3d391
 ```
 
-`bash scripts/repro.sh` checks this hash. The release gate also
+The 1.6.0 provider build contains 224 files. Commit `815e477` changes
+Location registration, discovery, idle shutdown and cleanup. `e26c9b1`
+reduces history reads and `ad461ce` isolates audio inputs and labels.
+`2a39e03` handles early completions and reload cancellation. `0607ba4`
+keeps a pending compaction checkpoint across retirement. `0b57da0`
+distinguishes discovery and inference hosts in diagnostics. `8470c96`
+keeps discovery open while the allowance check finishes or times out.
+
+`5c8296f` waits for Muse to confirm session release. `fc268ee` handles
+cancelled utility streams. `e4e71c4` limits startup and model switch
+waits and skips resume when logging is off. `98d8726` refreshes changed
+tools between turns. `29ceaf4` limits attachment caches and gives each
+process its own staged PDF names. `c503335` handles a host exit during
+release and cancellation while queued for the same chat. `fd892f9`
+corrects the omitted character count for whitespace-only tool results.
+`78f787d` updates the planner comment and checks the count against the
+marker shown in the transcript.
+
+```text
+3946422e76878d3c880209024098ce24c5dd5cd86d1e623e88491fdb2ff17ad8
+```
+
+`bash scripts/repro.sh` checks the 1.6.0 hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.
 

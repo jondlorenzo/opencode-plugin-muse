@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import { allVideos, pendingUserTurns } from "../src/prompt.js";
 import { uploadVideoAttachment } from "../src/session.js";
 import {
+  MAX_CACHED_AUDIO_CHARS,
+  MAX_CACHED_AUDIO_NOTICES,
   cachedAudioNotice,
   prewarmAudioAttachments,
   transcribeAudioAttachment,
@@ -123,8 +125,22 @@ describe("media/upload chunking", () => {
 });
 
 describe("audio transcript cache", () => {
-  test("prewarmed audio renders its transcript from the cache", async () => {
-    if (process.platform === "win32") return; // the fake transcriber is a shell script
+  test.skipIf(process.platform === "win32")("simultaneous transcriptions have private input files", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "muse-audio-race-"));
+    try {
+      const command = join(dir, "fake-muse");
+      await writeFile(command, '#!/bin/sh\ntest -f "$3" && echo "$3"\n', { mode: 0o755 });
+      const part = { mediaType: "audio/wav", data: Buffer.from("simultaneous test") };
+      const run = () => transcribeAudioAttachment(part, { command, enabled: true });
+      const [a, b] = await Promise.all([run(), run()]);
+      expect(a).toContain("Transcript:");
+      expect(b).toContain("Transcript:");
+      expect(a).not.toEqual(b);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  test.skipIf(process.platform === "win32")("prewarmed audio renders its transcript from the cache", async () => {
     const dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-test-"));
     const script = join(dir, "fake-muse");
     await writeFile(script, "#!/bin/sh\nprintf 'hello from the audio\\n'\n");
@@ -136,9 +152,57 @@ describe("audio transcript cache", () => {
     };
     await prewarmAudioAttachments([part], { command: script, enabled: true });
     expect(cachedAudioNotice(part)).toContain("Transcript: hello from the audio");
+    expect(cachedAudioNotice({ ...part, filename: "other.wav" }) ?? "").not.toContain("note.wav");
     // The direct entry point reads the same cache the render path reads.
     const notice = await transcribeAudioAttachment(part, { command: script, enabled: true });
     expect(notice).toContain("Transcript: hello from the audio");
+  });
+
+  test.skipIf(process.platform === "win32")("an over-capacity batch still renders every part from its snapshot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-over-"));
+    try {
+      const script = join(dir, "fake-muse");
+      await writeFile(script, '#!/bin/sh\ncat "$3"\n', { mode: 0o755 });
+      const count = MAX_CACHED_AUDIO_NOTICES + 1;
+      const parts = Array.from({ length: count }, (_, i) => ({
+        mediaType: "audio/wav",
+        filename: `over-${i}.wav`,
+        data: Buffer.from(`overcapacity-${i}-end`).toString("base64"),
+      }));
+      const snapshot = await prewarmAudioAttachments(parts, { command: script, enabled: true });
+      expect(snapshot.size).toBe(count);
+      for (let i = 0; i < count; i++) {
+        expect(cachedAudioNotice(parts[i]!, snapshot)).toContain(`overcapacity-${i}-end`);
+      }
+      // The shared cache kept only the newest cap entries: first evicted, last retained.
+      expect(cachedAudioNotice(parts[0]!) ?? "").not.toContain("overcapacity-0-end");
+      expect(cachedAudioNotice(parts[count - 1]!)).toContain(`overcapacity-${count - 1}-end`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("the aggregate character budget evicts even under the count cap", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-chars-"));
+    try {
+      const script = join(dir, "fake-muse");
+      await writeFile(script, "#!/bin/sh\nhead -c 900000 /dev/zero | tr '\\0' 'b'\n", { mode: 0o755 });
+      expect(5 * 900_000).toBeGreaterThan(MAX_CACHED_AUDIO_CHARS);
+      const parts = Array.from({ length: 5 }, (_, i) => ({
+        mediaType: "audio/wav",
+        filename: `chars-${i}.wav`,
+        data: Buffer.from(`char-budget-${i}`).toString("base64"),
+      }));
+      const snapshot = await prewarmAudioAttachments(parts, { command: script, enabled: true });
+      expect(snapshot.size).toBe(parts.length);
+      for (const part of parts) {
+        expect(cachedAudioNotice(part, snapshot)!.length).toBeGreaterThan(900_000);
+      }
+      expect((cachedAudioNotice(parts[0]!) ?? "").length).toBeLessThan(900_000);
+      expect(cachedAudioNotice(parts[parts.length - 1]!)!.length).toBeGreaterThan(900_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("non-audio parts never enter the cache", () => {
@@ -190,8 +254,7 @@ describe("audio transcription opt-in (first-use consent)", () => {
     });
   });
 
-  test("MUSE_AUDIO_TRANSCRIBE=1 runs the transcriber and caches the transcript", async () => {
-    if (process.platform === "win32") return; // the fake transcriber is a shell script
+  test.skipIf(process.platform === "win32")("MUSE_AUDIO_TRANSCRIBE=1 runs the transcriber and caches the transcript", async () => {
     await withAudioEnv("1", async () => {
       const { script, marker } = await fakeTranscriber("opted-in");
       const part = partFor("opted-in");

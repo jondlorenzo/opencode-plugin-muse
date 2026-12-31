@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +20,25 @@ function record(activeTools: unknown, extra: Record<string, unknown> = {}): stri
 }
 
 describe("toolset observation", () => {
+  test("selects the latest session by modification time across a populated tree", () => {
+    const root = mkdtempSync(join(tmpdir(), "muse-records-"));
+    try {
+      for (let i = 0; i < 64; i++) {
+        const dir = join(root, String(i));
+        mkdirSync(dir);
+        const path = join(dir, "session.jsonl");
+        writeFileSync(path, record(["mcp__opencode__read"]));
+        writeFileSync(join(dir, "other"), "ignored");
+        utimesSync(path, 1000, 1000 + i);
+      }
+      const paths = sessionRecords(root);
+      expect(paths.length).toBe(64);
+      expect(paths[0]).toBe(join(root, "63", "session.jsonl"));
+      expect(paths.at(-1)).toBe(join(root, "0", "session.jsonl"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   test("reads the last toolset block, host-resolved", () => {
     const text = [
       JSON.stringify({ record_type: "session_started" }),

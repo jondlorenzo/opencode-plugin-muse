@@ -47,6 +47,8 @@ export interface LanguageOpenSessionInput extends OpenSessionInput {
 }
 
 export interface LanguageAdapter extends HarnessAdapter {
-  listModels(): Promise<Array<Record<string, unknown>>>;
+  ready?(): Promise<void>;
+  close?(): Promise<void>;
+  dispose?(): Promise<void>;
   openSession(input: LanguageOpenSessionInput): Promise<LanguageSession>;
 }

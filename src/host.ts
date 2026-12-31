@@ -13,6 +13,8 @@ import {
 import { envWithoutMetaApiKey } from "./child-env.js";
 import { packageVersion } from "./version.js";
 
+export { MspError };
+
 /** Suffix Muse appends to a model id to select its contributor variant. */
 export const CONTRIBUTOR_SUFFIX = "-contributor";
 
@@ -249,6 +251,8 @@ export interface MuseHostOptions {
    * would outlast the test.
    */
   readonly shutdownTimeoutMs?: number;
+  /** Only the adapter that owns the shared spawn may abort initialization. */
+  readonly startupSignal?: AbortSignal;
 }
 
 /**
@@ -467,6 +471,7 @@ export class MuseHost {
    * alive, so callers that cache the host (the adapter) can drop it.
    */
   readonly gone: Promise<HostDeathReason>;
+  readonly stopped: AbortSignal;
   private readonly child: MuseServeChild;
   private readonly sinks = new Map<string, NotificationSink>();
   private closed = false;
@@ -488,13 +493,20 @@ export class MuseHost {
     this.gone = new Promise<HostDeathReason>((resolve) => {
       this.resolveGone = resolve;
     });
+    // One subscription per host. Short-lived waits can detach from the
+    // signal instead of accumulating promise handlers until the host exits.
+    const lifetime = new AbortController();
+    this.stopped = lifetime.signal;
+    void this.gone.then(reason => lifetime.abort(new Error(`Muse host stopped: ${reason}`)));
   }
 
   static async spawn(options: MuseHostOptions = {}): Promise<MuseHost> {
     // `muse serve` is the MSP host; extra args follow the subcommand.
     const args = serveArgs(options);
 
+    const timeout = AbortSignal.timeout(30_000);
     const handshake = spawnMspConnection({
+      signal: options.startupSignal ? AbortSignal.any([options.startupSignal, timeout]) : timeout,
       command: options.museBin ?? "muse",
       args,
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -549,9 +561,8 @@ export class MuseHost {
     // SDK 1.4.24 types the rows as `ModelCatalogEntry`. The wire shape is the
     // same camelCase records this file already reads field-by-field; the cast
     // only restores the loose row type the callers share.
-    return Array.isArray(result?.models)
-      ? (result.models as unknown as Array<Record<string, unknown>>)
-      : [];
+    if (!Array.isArray(result?.models)) throw new Error("Muse model/list returned no catalog");
+    return result.models as unknown as Array<Record<string, unknown>>;
   }
 
   /** Read the hidden rows Muse keeps in its on-disk catalog. */
@@ -634,8 +645,8 @@ export class MuseHost {
    * Tell every registered session the host is gone.
    *
    * `closed` is set before the connection is closed on purpose: an intentional
-   * shutdown must not look like a crash, and the registry closes its sessions
-   * before the adapter closes the host, so nothing is left waiting here.
+   * shutdown must not look like a crash. The registry owns the remaining
+   * sessions and settles them on disposal.
    */
   private announceExit(reason: HostDeathReason): void {
     if (this.closed || this.exitAnnounced) return;

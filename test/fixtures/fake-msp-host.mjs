@@ -162,7 +162,8 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
     if (message.method === "session/leave") {
-      respond(message.id, {});
+      respond(message.id, { commandId: params.commandId, status: "accepted" });
+      notify("session/leaveCompleted", { sessionId, commandId: params.commandId, outcome: "released" });
       continue;
     }
     if (message.method === "turn/start") {

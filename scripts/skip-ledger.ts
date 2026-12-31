@@ -25,7 +25,30 @@ export interface PlatformSkip {
   decisionRow: string;
 }
 
+function shellFixtures(file: string, names: string[]): PlatformSkip[] {
+  return names.map(name => ({
+    file, name, platform: "win32",
+    reason: "the fake CLI needs a POSIX shell and executable bit",
+    decisionRow: "1.6.0 attachment fixtures",
+  }));
+}
+
 export const PLATFORM_SKIPS: readonly PlatformSkip[] = [
+  ...shellFixtures("test/doctor.test.ts", ["the pdf-text row finds pdftotext on PATH and warns without it"]),
+  ...shellFixtures("test/media-attachments.test.ts", [
+    "an over-capacity batch still renders every part from its snapshot",
+    "the aggregate character budget evicts even under the count cap",
+    "simultaneous transcriptions have private input files",
+    "prewarmed audio renders its transcript from the cache",
+    "MUSE_AUDIO_TRANSCRIBE=1 runs the transcriber and caches the transcript",
+  ]),
+  ...shellFixtures("test/pdf-staging.test.ts", [
+    "an over-capacity batch still extracts every PDF from its snapshot",
+    "extracted text rides the turn and the staged path stays named",
+    "a failing extractor keeps the staged-path pointer, no text",
+    "empty extraction (a scanned PDF) keeps the staged-path pointer",
+    "extraction past the cap is truncated and says so",
+  ]),
   {
     file: "test/host-config.test.ts",
     name: "keeps the directory and file private",
@@ -92,6 +115,10 @@ const PATTERNS: readonly RegExp[] = [
 /** Find skipped test names in one source file. */
 export function scanSource(source: string): string[] {
   const names: string[] = [];
+  // An early return counts as a pass in JUnit, even without assertions.
+  if (/if\s*\(\s*process\.platform\s*[!=]==?\s*["'][^"']+["']\s*\)\s*\{?\s*return\s*;/.test(source)) {
+    names.push("silent platform return: use test.skipIf");
+  }
   for (const pattern of PATTERNS) {
     for (const match of source.matchAll(pattern)) names.push(match[1]!);
   }

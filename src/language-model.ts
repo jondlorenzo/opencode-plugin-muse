@@ -212,6 +212,13 @@ export class MuseLanguageModel implements LanguageModelV3 {
   }
 
   async doStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
+    if ((options.headers?.[HEADERS.kind] ?? "primary") !== "primary") return this.prepareStream(options);
+    // Admission includes attachment processing and the wait for the turn ack.
+    // After admission the registry can see active turns and parked tool calls.
+    return this.registry.withHost(() => this.prepareStream(options));
+  }
+
+  private async prepareStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
     // Sections, in order: 1 headers (kind, session, directory, effort); 2 tools
     // to bridge definitions, with non-primary kinds leaving for `runUtility`;
     // 3 provider options to the agent and instruction preamble; 4 session lookup,
@@ -276,7 +283,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
       this.modelId,
       sessionTools,
       preamble,
-      { fingerprints },
+      { fingerprints, signal: options.abortSignal, ...(nativeHistoryEnabled() ? { nativeWindow: options.prompt } : {}) },
     );
     // A call the journal left unresolved is either answered by a result the
     // incoming prompt already carries (mark it done, keep no content) or
@@ -368,7 +375,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
         this.modelId,
         sessionTools,
         preamble,
-        { replace: live },
+        { replace: live, signal: options.abortSignal },
       );
     };
     if (verdict !== "same" && previous.length > 0 && !nativeCheckpoint) {
@@ -430,18 +437,23 @@ export class MuseLanguageModel implements LanguageModelV3 {
         else if (part.mediaType === "application/pdf") pdfParts.push(part);
       }
     }
-    if (audioParts.length > 0) {
-      await prewarmAudioAttachments(audioParts, { signal: options.abortSignal });
-    }
+    // Both prewarms return a request-local snapshot of this request's
+    // outcomes; renders below read the snapshot first, so a bounded-cache
+    // eviction mid-request can never change this request's turn text.
+    const audioSnapshot =
+      audioParts.length > 0
+        ? await prewarmAudioAttachments(audioParts, { signal: options.abortSignal })
+        : undefined;
     // PDF extraction is the same shape: async spawn, synchronous renders read
-    // the cache; a miss keeps the staged-path pointer.
-    if (pdfParts.length > 0) {
-      await prewarmPdfAttachments(pdfParts, { signal: options.abortSignal, workspace: directory });
-    }
+    // the snapshot; a miss keeps the staged-path pointer.
+    const pdfSnapshot =
+      pdfParts.length > 0
+        ? await prewarmPdfAttachments(pdfParts, { signal: options.abortSignal, workspace: directory })
+        : undefined;
     // One staging hook for every render: PDFs stage to disk, audio reads its
     // prewarmed transcript, anything else falls through to the omission stub.
     const stageFile = (part: LanguageModelV3FilePart): string | undefined =>
-      stagePdfAttachment(part, directory) ?? cachedAudioNotice(part);
+      stagePdfAttachment(part, directory, pdfSnapshot) ?? cachedAudioNotice(part, audioSnapshot);
 
     // A mid-session native rewrite is only safe to heal at a new user turn: a
     // tool-loop continuation may finish on Muse's summary, but the next user
@@ -486,7 +498,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
     // checkpoint suppression and the agent-switch signal: a preamble
     // travelling in the turn does not displace a held prompt, measured
     // 2026-12-22, and steps that deliver no user turn defer the switch).
-    const historyState = live.historyState(preamble);
+    let historyState = live.historyState(preamble);
     const deliveringUser = pendingUserTurns(fresh) !== undefined;
     if (
       !live.hasActiveTurn &&
@@ -498,6 +510,14 @@ export class MuseLanguageModel implements LanguageModelV3 {
       wasFresh = true;
       baseline = 0;
       fresh = options.prompt;
+    } else if (deliveringUser && live.needsToolRefresh(toolDefs)) {
+      // Keep the already reconciled slice: resuming must not replay a previous
+      // adjacent user message or the digest of a native compaction.
+      live = await this.registry.get(sessionID, directory, this.modelId, toolDefs, preamble, {
+        refresh: live, signal: options.abortSignal,
+      });
+      wasFresh = true;
+      historyState = live.historyState(preamble);
     }
 
     // Resolve tool calls Muse parked on.
@@ -972,30 +992,24 @@ export class MuseLanguageModel implements LanguageModelV3 {
         text: `[omitted: ${shown} attachment${skipped === 1 ? "" : "s"} not included in this request.]`,
       });
     }
-    void kind;
-
+    // Both signals stop work. Only reader cancellation closes the stream
+    // itself, so caller aborts still receive the terminal error.
+    const reader = new AbortController();
+    const signal = options.abortSignal ? AbortSignal.any([reader.signal, options.abortSignal]) : reader.signal;
     let controller!: ReadableStreamDefaultController<LanguageModelV3StreamPart>;
-    let resolveController!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      resolveController = resolve;
-    });
-
     const stream = new ReadableStream<LanguageModelV3StreamPart>({
       start: (value) => {
         controller = value;
         value.enqueue({ type: "stream-start", warnings: [] });
-        resolveController();
+        value.enqueue({ type: "text-start", id: "utility-0" });
       },
-      cancel: () => {
-        options.abortSignal?.throwIfAborted();
-      },
+      cancel: reason => reader.abort(reason),
     });
 
     void (async () => {
-      await ready;
-      controller.enqueue({ type: "text-start", id: "utility-0" });
       try {
-        const result = await this.registry.runOnce(directory, content, options.abortSignal, tools, this.modelId);
+        const result = await this.registry.runOnce(directory, content, signal, tools, this.modelId);
+        if (reader.signal.aborted) return;
         void appendUsage({
           ts: new Date().toISOString(),
           sessionID: (options.headers?.[HEADERS.session] as string | undefined) ?? "utility",
@@ -1018,14 +1032,16 @@ export class MuseLanguageModel implements LanguageModelV3 {
           usage: toAIUsage(result.usage),
         });
       } catch (error) {
-        controller.enqueue({ type: "error", error });
-        controller.enqueue({
-          type: "finish",
-          finishReason: { unified: "error", raw: "error" },
-          usage: toAIUsage({}),
-        });
+        if (!reader.signal.aborted) {
+          controller.enqueue({ type: "error", error });
+          controller.enqueue({
+            type: "finish",
+            finishReason: { unified: "error", raw: "error" },
+            usage: toAIUsage({}),
+          });
+        }
       } finally {
-        controller.close();
+        if (!reader.signal.aborted) controller.close();
       }
     })();
 

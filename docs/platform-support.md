@@ -21,7 +21,7 @@ because `os.tmpdir()` on macOS is `/var/folders/...`, a symlink into
 form while every reader canonicalized it, so an accepted hook would have been
 refused forever. `recordHookTrust` now canonicalizes on write (`src/hooks.ts`).
 
-The three Windows skips are: `host config > keeps the directory and file private`
+The three Windows skips in that November run were: `host config > keeps the directory and file private`
 and `platform > POSIX reports the mode the plugin writes` (POSIX mode tests),
 plus `host process > a transport EOF leaves the process alive until something
 closes it`. E34 ported the other two behaviour tests — the frozen host and the
@@ -31,6 +31,13 @@ already closed stdout; E42 (run 45315205129) measured `closed` still pending
 after 10 s while `close()` settled in 7 ms and killed the pid. E16c measures
 close of a live host. Each skip is in the ledger
 with its reason, and a new skip without one fails `check:offline`.
+
+The 1.6.0 review found seven more tests that returned immediately on
+Windows and counted as passes. Those and the new audio concurrency test
+now use explicit skips. These eight attachment fixtures need a POSIX shell
+and executable bit. Together with the four login fixtures and the three
+cases above, the ledger lists 15 Windows skips. The guard also checks for
+direct platform comparisons that return before running assertions.
 
 The matrix proves the suite, not the seam: its hosts are `.mjs` fixtures under
 node, so a green run says nothing about `muse.cmd`, the ledger mode, UAC, or a

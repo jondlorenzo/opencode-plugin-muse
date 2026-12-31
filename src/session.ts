@@ -17,7 +17,7 @@ import type {
 } from "./contract/index.js";
 import { HarnessError, nativeRef } from "./contract/index.js";
 import { decodeBase64Data, MAX_VIDEO_BYTES } from "./attachments.js";
-import { MspError } from "@muse-code/sdk";
+import { MspError } from "./host.js";
 import { isProvenUnsentSteerError, ProvenUnsentSteerError } from "./msp-error-decision.js";
 import type { HostDeathReason, MuseNotification, NotificationSink } from "./host.js";
 import { startToolBridgeServer, normalizeToolName, BRIDGE_MCP_SERVER_NAME, type ToolBridgeServer } from "./bridge.js";
@@ -194,6 +194,10 @@ export interface ContextUsage {
 /** The minimal host surface a session needs, so tests can supply a fake. */
 interface SessionConnection {
   mintCommandId(): string;
+  addNotificationListener?(
+    method: "session/leaveCompleted",
+    listener: (event: { sessionId: string; commandId: string; outcome: string }) => void,
+  ): () => void;
   command(
     method: string,
     params: Record<string, unknown>,
@@ -209,6 +213,7 @@ interface SessionConnection {
 
 export interface SessionHost {
   readonly connection: SessionConnection;
+  readonly stopped?: AbortSignal;
   registerSink(sink: NotificationSink): void;
   unregisterSink(sessionId: string): void;
   /** Grants from the handshake, when the host can report them. */
@@ -279,6 +284,41 @@ export function bounded<T>(
       (error) => finish(() => reject(error)),
     );
   });
+}
+
+// A timed-out resume can still acquire the native session. Keep that id
+// reserved on this host until the command rejects or release is confirmed.
+// The same durable id on a replacement host is independent.
+const reservations = new WeakMap<SessionHost, Set<string>>();
+
+async function leaveNative(host: SessionHost, sessionId: string): Promise<void> {
+  if (host.stopped?.aborted) return;
+  const { connection } = host;
+  const commandId = connection.mintCommandId();
+  const release = Promise.withResolvers<string>();
+  const off = connection.addNotificationListener?.("session/leaveCompleted", event => {
+    if (event.sessionId === sessionId && event.commandId === commandId) release.resolve(event.outcome);
+  });
+  try {
+    // The command only acknowledges admission. The event can arrive first.
+    const leave = async () => {
+      const ack = await connection.command("session/leave", { sessionId, stop: true }, { commandId });
+      if (!off || ack.status !== "accepted" || ack.commandId !== commandId) return false;
+      return (await release.promise) === "released";
+    };
+    if (await bounded(leave(), host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, host.stopped, "session/leave")) {
+      reservations.get(host)?.delete(sessionId);
+    }
+  } finally {
+    off?.();
+  }
+}
+
+function missingSession(error: unknown, commandId: string): boolean {
+  const e = error as { kind?: string; code?: number; data?: { kind?: string; commandId?: string; stopRefusal?: unknown } };
+  return e?.code === -32020 && (e.kind ?? e.data?.kind) === "sessionNotFound" &&
+    (e.data?.kind === undefined || e.data.kind === "sessionNotFound") &&
+    (e.data?.commandId === undefined || e.data.commandId === commandId) && e.data?.stopRefusal === undefined;
 }
 
 function now(): string {
@@ -380,6 +420,8 @@ async function toTurnInputParts(
 export type AdapterApprovalMode = "allowAll" | "promptUnmatched" | "onRequest" | "denyUnmatched";
 
 export interface CreateSessionInput {
+  /** Logging is disabled, so replace the stored session with a full seed. */
+  readonly reseed?: boolean;
   /** Host-assigned session id, echoed in `HarnessSessionInfo.id`. */
   readonly sessionId: string;
   readonly cwd: string;
@@ -547,16 +589,26 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
         message: "Muse did not grant sessionMcp; the tool bridge cannot start",
       });
     }
-    const commandId = host.connection.mintCommandId();
+    const signal = input.signal && host.stopped
+      ? AbortSignal.any([input.signal, host.stopped]) : input.signal ?? host.stopped;
+    signal?.throwIfAborted();
+    const deadline = host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS;
     // The listener is assigned once the session exists: the host cannot call a
     // tool before `session/start` is answered, and a call that arrives during
     // construction is caught by the seed in `armWatchdog`.
     let bridgeListener: ((pending: number, label?: string) => void) | undefined;
-    const bridgeServer = input.toolBridge
-      ? await startToolBridgeServer(input.toolBridge, {
-          onPendingChange: (pending, label) => bridgeListener?.(pending, label),
-        })
-      : undefined;
+    let bridgeServer: ToolBridgeServer | undefined;
+    if (input.toolBridge) {
+      const listening = startToolBridgeServer(input.toolBridge, {
+        onPendingChange: (pending, label) => bridgeListener?.(pending, label),
+      });
+      try {
+        bridgeServer = await bounded(listening, deadline, signal, "tool bridge");
+      } catch (error) {
+        void listening.then(server => server.close()).catch(() => undefined);
+        throw error;
+      }
+    }
     // `SessionConfig` is open: `mcpServers` and `developerPrompt` share it on
     // both start and resume. A blank developer prompt is the explicit clear and
     // would disable Muse's suppressible developer context, so only nonblank
@@ -598,86 +650,79 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       ...(approvalMode ? { approvalMode } : {}),
       ...(config === undefined ? {} : { config }),
     });
-    // A failed construction starts fresh with a new command id: reusing one is
-    // a protocol error, and a missing source must not take the chat down.
-    const startFresh = async (id: string) => {
+    const held = reservations.get(host) ?? new Set<string>();
+    reservations.set(host, held);
+    const open = async (resumeId?: string) => {
+      signal?.throwIfAborted();
+      const commandId = host.connection.mintCommandId();
+      const method = resumeId === undefined ? "session/start" : "session/resume";
+      const params = resumeId === undefined ? startParams() : {
+        sessionId: resumeId,
+        ...(input.model ? { modelId: input.model } : {}),
+        ...(config === undefined ? {} : { config }),
+      };
+      if (resumeId !== undefined) {
+        if (held.has(resumeId)) throw new Error("Muse session is still in use or awaiting release");
+        held.add(resumeId);
+      }
+      const send = async () => host.connection.command(method, params, { commandId });
+      const work = send();
       try {
-        return await host.connection.command("session/start", startParams(), { commandId: id });
+        return await bounded(work, deadline, signal, method);
       } catch (error) {
-        // No session exists to own the listener if construction failed.
-        await bridgeServer?.close().catch(() => undefined);
+        // Attach after losing the race: even a reply queued in the same
+        // microtask turn as cancellation must have exactly one owner.
+        void work.then(async value => {
+          const id = (value.session as { sessionId?: string })?.sessionId;
+          if (!id || (resumeId === undefined ? held.has(id) : id !== resumeId)) return;
+          held.add(id);
+          await leaveNative(host, id);
+        }, () => {
+          if (resumeId !== undefined) held.delete(resumeId);
+        }).catch(() => undefined);
+        if (resumeId !== undefined && missingSession(error, commandId)) return undefined;
         throw error;
       }
     };
-
-    let result: Record<string, unknown>;
-    let resumeOutcome: "started" | "resumed" | "resume_fallback" = "started";
-    if (input.resumeSessionId !== undefined) {
-      try {
-        result = await host.connection.command(
-          "session/resume",
-          {
-            sessionId: input.resumeSessionId,
-            ...(input.model ? { modelId: input.model } : {}),
-            ...(config === undefined ? {} : { config }),
-          },
-          { commandId },
-        );
-        resumeOutcome = "resumed";
-      } catch {
-        // The retained session is gone (pruned, or a different host). The
-        // fallback is a fresh native session, not a resume: callers must seed
-        // the whole prompt instead of sending the tail as a delta.
-        result = await startFresh(host.connection.mintCommandId());
-        resumeOutcome = "resume_fallback";
+    let owned: string | undefined;
+    try {
+      const resumed = input.resumeSessionId === undefined ? undefined : await open(input.resumeSessionId);
+      const result = resumed ?? await open();
+      const session = result?.session as Record<string, unknown> | undefined;
+      const nativeId = typeof session?.sessionId === "string" ? session.sessionId : input.sessionId;
+      if (resumed && nativeId !== input.resumeSessionId) throw new Error("Muse resumed a different session");
+      if (!resumed && held.has(nativeId)) throw new Error("Muse returned an already reserved session");
+      owned = nativeId;
+      held.add(nativeId);
+      signal?.throwIfAborted();
+      const hooks = await bounded(readHookCatalog(host, nativeId), deadline, signal, "hook/list");
+      const refusal = hookGateRefusal(hooks, input.cwd);
+      if (refusal !== null) {
+        throw new HarnessError({ code: "containment_breach", adapterId: ADAPTER_ID, message: refusal });
       }
-    } else {
-      result = await startFresh(commandId);
-    }
-
-    const session = result?.session as Record<string, unknown> | undefined;
-    const nativeSessionId =
-      typeof session?.sessionId === "string" ? session.sessionId : input.sessionId;
-    const model =
-      typeof session?.modelId === "string" ? session.modelId : input.model ?? null;
-    const createdAt =
-      typeof session?.createdAt === "string" ? session.createdAt : now();
-
-    // The host reports every installed hook with its origin. A `project` or
-    // `plugin` row is a command Muse runs outside opencode's permissions, so a
-    // workspace that supplies one is refused until that exact file is accepted.
-    // The check sits here because `hook/list` is per-session; it is still
-    // before any turn, and a refusal leaves no session behind.
-    const hookRefusal = hookGateRefusal(await readHookCatalog(host, nativeSessionId), input.cwd);
-    if (hookRefusal !== null) {
-      await host.connection
-        .command(
-          "session/leave",
-          { sessionId: nativeSessionId, stop: true },
-          { commandId: host.connection.mintCommandId() },
-        )
-        .catch(() => undefined);
+      signal?.throwIfAborted();
+      const model = typeof session?.modelId === "string" ? session.modelId : input.model ?? null;
+      const created = new MuseHarnessSession(
+        host,
+        { ...input, model },
+        nativeId,
+        typeof session?.createdAt === "string" ? session.createdAt : now(),
+        input.toolBridge,
+        bridgeServer,
+        resumed ? "resumed" : input.reseed || input.resumeSessionId !== undefined ? "resume_fallback" : "started",
+      );
+      bridgeListener = (pending, label) => created.noteBridgePending(pending, label);
+      host.registerSink(created);
+      created.emit({ type: "session.updated", session: created.info });
+      return created;
+    } catch (error) {
       await bridgeServer?.close().catch(() => undefined);
-      throw new HarnessError({
-        code: "containment_breach",
-        adapterId: ADAPTER_ID,
-        message: hookRefusal,
-      });
+      if (owned !== undefined) {
+        const cleanup = leaveNative(host, owned).catch(() => undefined);
+        if (!signal?.aborted) await cleanup;
+      }
+      throw error;
     }
-
-    const created = new MuseHarnessSession(
-      host,
-      { ...input, model },
-      nativeSessionId,
-      createdAt,
-      input.toolBridge,
-      bridgeServer,
-      resumeOutcome,
-    );
-    bridgeListener = (pending, label) => created.noteBridgePending(pending, label);
-    host.registerSink(created);
-    created.emit({ type: "session.updated", session: created.info });
-    return created;
   }
 
   /**
@@ -1548,17 +1593,8 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
         );
       }
       this.requestWaiters.clear();
-      if (!this.hostGone) {
-        try {
-          await this.host.connection.command(
-            "session/leave",
-            { sessionId: this.nativeId, stop: true },
-          );
-        } catch {
-          // Leaving is best-effort; the host may already be gone.
-        }
-      }
       this.host.unregisterSink(this.nativeId);
+      if (!this.hostGone) await leaveNative(this.host, this.nativeId).catch(() => undefined);
       this.updateSession("stopped");
       this.closed = true;
       this.bus.close();
