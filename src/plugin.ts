@@ -50,7 +50,7 @@ import { parsePromptDelivery, promptProbeKey, type PromptDelivery } from "./prom
 import { digestCharBudget, makeCompactionDigest, makeLocalTitle, nativeCompactionResult, nativeWindowDigest } from "./meta.js";
 import { probeMuseLogin } from "./login-status.js";
 import { MUSE_INTEGRATION_ID, registerMuseIntegration } from "./registration.js";
-import { bounded } from "./session.js";
+import { bounded, DEFAULT_ACK_DEADLINE_MS } from "./session.js";
 import { MuseSessionRegistry, type SessionStore } from "./session-registry.js";
 import { claimLocation } from "./shared.js";
 import { appendLedgerRow } from "./usage-ledger.js";
@@ -378,7 +378,9 @@ function watchMuseLoginStatus(
 // fetches it. Retry once with the configured durability, closing both hosts.
 async function discover(hostOptions: MuseHostOptions) {
   for (const sessionLog of hostOptions.sessionLog ? [false, true] : [false]) {
-    const discovery = new MuseHarnessAdapter({ hostOptions: { ...hostOptions, sessionLog } });
+    // No turns to drain on this private host. A frozen catalog would
+    // otherwise add the SDK's entire 30 s shutdown budget to discovery.
+    const discovery = new MuseHarnessAdapter({ hostOptions: { ...hostOptions, sessionLog, shutdownTimeoutMs: 1000 } });
     let facts: HostFacts | undefined;
     let models: Array<Record<string, unknown>> = [];
     try {
@@ -390,7 +392,7 @@ async function discover(hostOptions: MuseHostOptions) {
       // Keep the host alive for both replies. A stalled advisory read can
       // cost at most half a second per attempt, including catalog time.
       [models] = await Promise.all([
-        discovery.listModels(),
+        bounded(discovery.listModels(), DEFAULT_ACK_DEADLINE_MS, undefined, "model/list"),
         checkAllowance({ read: () => bounded(discovery.readUsage(), 500, undefined, "usage/read") }),
       ]);
     } catch (error) {
@@ -398,6 +400,7 @@ async function discover(hostOptions: MuseHostOptions) {
         throw new Error(`MUSE_STRICT_HOST: ${strictHostRefusal(facts)}`, { cause: error });
       }
       console.warn("[opencode-muse] model discovery failed:", error);
+      return { facts, models };
     } finally {
       await discovery.dispose();
     }
@@ -553,7 +556,7 @@ async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void 
   const { facts: hostFacts, models } = await discover(hostOptions);
   const adapter = new MuseHarnessAdapter({
     hostOptions,
-    onStart: async (facts) => {
+    onStart: async (facts, signal) => {
       if (strictHostRequested()) {
         const refusal = strictHostRefusal(facts);
         if (refusal !== null) throw new Error(`MUSE_STRICT_HOST: ${refusal}`);
@@ -563,6 +566,7 @@ async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void 
       if (facts.schemaFingerprint !== registry.hostFingerprint) {
         const key = promptProbeKey(facts.schemaFingerprint);
         const delivery = parsePromptDelivery(await ctx.storage.get(key).catch(() => undefined));
+        signal.throwIfAborted();
         if (containmentMode === "strict" && delivery !== "pass") {
           throw new Error("Muse schema changed; reload to verify developer instructions");
         }

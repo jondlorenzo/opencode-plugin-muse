@@ -3,7 +3,7 @@ import type { HarnessEvent, HarnessFailure, HarnessToolBridge, HarnessToolResult
 import type { LanguageAdapter, LanguageSession } from "./language.js";
 import type { Action, Level, RenderMemory } from "./render-plan.js";
 import type { HistoryInput } from "./history.js";
-import { bounded, type HistoryCompactedEvent } from "./session.js";
+import { bounded, DEFAULT_ACK_DEADLINE_MS, type HistoryCompactedEvent } from "./session.js";
 import type { TruncationKind } from "./transcript.js";
 import { StreamConverter } from "./convert.js";
 import { firstDivergence, promptContainsCompactionFingerprint, sha256 } from "./fingerprint.js";
@@ -44,6 +44,7 @@ export interface SessionStore {
 }
 
 interface OpenHistory {
+  readonly signal?: AbortSignal;
   readonly fingerprints?: readonly string[];
   readonly nativeWindow?: LanguageModelV3Prompt;
   readonly replace?: LiveSession;
@@ -656,11 +657,24 @@ export class LiveSession {
    * Switch the standing model. A no-op when the session already uses it, so a
    * step never pays for a redundant host command.
    */
-  async setModel(model: string): Promise<void> {
+  async setModel(model: string, signal?: AbortSignal): Promise<void> {
+    if (this.switching) throw new Error("Muse model switch still pending");
     if (this.model === model) return;
-    await this.muse.setModel(model);
-    this.model = model;
+    // Cancelling the wait cannot undo a model change already sent to Muse.
+    // Keep the old model unavailable until its replacement has settled.
+    this.switching = true;
+    const update = async () => {
+      try {
+        await this.muse.setModel(model);
+        this.model = model;
+      } finally {
+        this.switching = false;
+      }
+    };
+    await bounded(update(), this.muse.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, signal, "session/setModel");
   }
+
+  private switching = false;
 
   pendingCount(): number {
     return this.pending.size;
@@ -1473,7 +1487,8 @@ export class MuseSessionRegistry {
     history?: OpenHistory,
   ): Promise<LiveSession> {
     if (this.retiring) await this.retiring;
-    this.lifetime.signal.throwIfAborted();
+    const signal = history?.signal ? AbortSignal.any([history.signal, this.lifetime.signal]) : this.lifetime.signal;
+    signal.throwIfAborted();
     const existing = this.sessions.get(openCodeSessionId);
     if (history?.replace && existing !== history.replace) {
       throw new Error("Muse session changed during history replacement");
@@ -1492,14 +1507,15 @@ export class MuseSessionRegistry {
         await existing.muse.hostEnding.catch(() => undefined);
         void existing.close();
       } else {
+        if (model !== undefined) await existing.setModel(model, signal);
+        signal.throwIfAborted();
         if (tools !== undefined) existing.setTools(tools);
-        if (model !== undefined) await existing.setModel(model);
         return existing;
       }
     }
 
     // Refresh the prompt policy before deciding whether a stored session can resume.
-    await this.adapter.ready?.();
+    if (this.adapter.ready) await bounded(this.adapter.ready(), DEFAULT_ACK_DEADLINE_MS, signal, "host startup");
     const key = storeKey(openCodeSessionId);
     let own = (await this.store?.get(key)) || undefined;
     let transcript = own ? parseFingerprints(await this.store?.get(`${key}:transcript`)) : [];
@@ -1583,7 +1599,9 @@ export class MuseSessionRegistry {
     // preamble; an unverified host gets the preamble and no duplicate native
     // copy. Unknown is treated as unverified.
     const nativePrompt = decidePromptPolicy(this.promptDeliveryValue).nativeDeveloperPrompt;
+    signal.throwIfAborted();
     const muse = await this.adapter.openSession({
+      signal,
       sessionId: openCodeSessionId,
       cwd,
       ...(model === undefined ? {} : { model }),
@@ -1594,6 +1612,10 @@ export class MuseSessionRegistry {
       containment: this.containmentModeValue,
       toolBridge: bridge,
     });
+    if (signal.aborted) {
+      await muse.close();
+      signal.throwIfAborted();
+    }
     if (retired !== undefined && (muse.nativeSessionId === retired || muse.resumeOutcome === "resumed")) {
       await muse.close();
       throw new Error("Muse did not start a fresh session for replacement history");

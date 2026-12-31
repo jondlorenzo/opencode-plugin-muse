@@ -251,6 +251,8 @@ export interface MuseHostOptions {
    * would outlast the test.
    */
   readonly shutdownTimeoutMs?: number;
+  /** Only the adapter that owns the shared spawn may abort initialization. */
+  readonly startupSignal?: AbortSignal;
 }
 
 /**
@@ -496,7 +498,9 @@ export class MuseHost {
     // `muse serve` is the MSP host; extra args follow the subcommand.
     const args = serveArgs(options);
 
+    const timeout = AbortSignal.timeout(30_000);
     const handshake = spawnMspConnection({
+      signal: options.startupSignal ? AbortSignal.any([options.startupSignal, timeout]) : timeout,
       command: options.museBin ?? "muse",
       args,
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -551,9 +555,8 @@ export class MuseHost {
     // SDK 1.4.24 types the rows as `ModelCatalogEntry`. The wire shape is the
     // same camelCase records this file already reads field-by-field; the cast
     // only restores the loose row type the callers share.
-    return Array.isArray(result?.models)
-      ? (result.models as unknown as Array<Record<string, unknown>>)
-      : [];
+    if (!Array.isArray(result?.models)) throw new Error("Muse model/list returned no catalog");
+    return result.models as unknown as Array<Record<string, unknown>>;
   }
 
   /** Read the hidden rows Muse keeps in its on-disk catalog. */

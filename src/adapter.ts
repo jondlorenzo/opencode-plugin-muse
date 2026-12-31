@@ -5,7 +5,7 @@ import type {
 import type { LanguageAdapter, LanguageOpenSessionInput, LanguageSession } from "./language.js";
 import { MuseHost, type MuseHostOptions } from "./host.js";
 import { hostFactsFrom, type HostFacts } from "./host-facts.js";
-import { MuseHarnessSession, type CreateSessionInput } from "./session.js";
+import { bounded, DEFAULT_ACK_DEADLINE_MS, MuseHarnessSession, type CreateSessionInput } from "./session.js";
 import { MUSE_CAPABILITIES } from "./capabilities.js";
 import { packageVersion } from "./version.js";
 
@@ -14,7 +14,7 @@ export interface MuseAdapterOptions {
   readonly host?: MuseHost;
   /** Options used when this adapter spawns its own host. */
   readonly hostOptions?: MuseHostOptions;
-  readonly onStart?: (facts: HostFacts) => Promise<void>;
+  readonly onStart?: (facts: HostFacts, signal: AbortSignal) => Promise<void>;
 }
 
 /**
@@ -35,6 +35,7 @@ export class MuseHarnessAdapter implements LanguageAdapter {
   private readonly hostOptions: MuseHostOptions;
   private readonly onStart: MuseAdapterOptions["onStart"];
   private disposed = false;
+  private readonly lifetime = new AbortController();
   private host: MuseHost | undefined;
   private hostPromise: Promise<MuseHost> | undefined;
 
@@ -73,14 +74,17 @@ export class MuseHarnessAdapter implements LanguageAdapter {
   }
 
   async openSession(input: LanguageOpenSessionInput): Promise<LanguageSession> {
-    const host = await this.ensureHost();
+    input.signal?.throwIfAborted();
+    const host = await bounded(this.ensureHost(), DEFAULT_ACK_DEADLINE_MS, input.signal, "host startup");
     const createInput: CreateSessionInput = {
       sessionId: input.sessionId,
       cwd: input.cwd,
       model: input.model,
       ...(input.toolBridge === undefined ? {} : { toolBridge: input.toolBridge }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
-      ...(input.resumeSessionId === undefined ? {} : { resumeSessionId: input.resumeSessionId }),
+      // --no-session-log removes session/resume from the wire entirely.
+      ...(input.resumeSessionId === undefined ? {} : this.hostOptions.sessionLog === false
+        ? { reseed: true } : { resumeSessionId: input.resumeSessionId }),
       ...(input.developerPrompt === undefined ? {} : { developerPrompt: input.developerPrompt }),
       ...(input.containment === undefined ? {} : { containment: input.containment }),
     };
@@ -97,10 +101,15 @@ export class MuseHarnessAdapter implements LanguageAdapter {
     if (this.host) return Promise.resolve(this.host);
     if (this.hostPromise) return this.hostPromise;
     let attempt: Promise<MuseHost>;
-    attempt = MuseHost.spawn(this.hostOptions).then(
+    attempt = MuseHost.spawn({ ...this.hostOptions, startupSignal: this.lifetime.signal }).then(
       async (host) => {
         try {
-          await this.onStart?.(hostFactsFrom(host.initializeResult, host.fingerprintWarning));
+          this.lifetime.signal.throwIfAborted();
+          if (this.onStart) {
+            const signal = AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(DEFAULT_ACK_DEADLINE_MS)]);
+            const facts = hostFactsFrom(host.initializeResult, host.fingerprintWarning);
+            await bounded(this.onStart(facts, signal), DEFAULT_ACK_DEADLINE_MS, signal, "host validation");
+          }
           if (this.disposed) throw new Error("Muse adapter disposed");
         } catch (error) {
           await host.close().catch(() => undefined);
@@ -145,6 +154,7 @@ export class MuseHarnessAdapter implements LanguageAdapter {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.lifetime.abort();
     await this.close();
   }
 }

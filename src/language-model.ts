@@ -283,7 +283,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
       this.modelId,
       sessionTools,
       preamble,
-      { fingerprints, ...(nativeHistoryEnabled() ? { nativeWindow: options.prompt } : {}) },
+      { fingerprints, signal: options.abortSignal, ...(nativeHistoryEnabled() ? { nativeWindow: options.prompt } : {}) },
     );
     // A call the journal left unresolved is either answered by a result the
     // incoming prompt already carries (mark it done, keep no content) or
@@ -375,7 +375,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
         this.modelId,
         sessionTools,
         preamble,
-        { replace: live },
+        { replace: live, signal: options.abortSignal },
       );
     };
     if (verdict !== "same" && previous.length > 0 && !nativeCheckpoint) {

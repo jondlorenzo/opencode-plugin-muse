@@ -28,6 +28,69 @@ import {
 const STARTED = { "session/start": { session: { sessionId: "native-1", modelId: "muse-spark-1.3" } } };
 
 describe("Location host lifetime", () => {
+  test("one cancelled open leaves shared validation alive; disposal cancels it", async () => {
+    const original = MuseHost.spawn;
+    let starts = 0, closes = 0;
+    const validating = Promise.withResolvers<AbortSignal>();
+    const gate = Promise.withResolvers<void>();
+    MuseHost.spawn = async () => {
+      starts++;
+      return { initializeResult: {}, close: async () => { closes++; } } as unknown as MuseHost;
+    };
+    const adapter = new MuseHarnessAdapter({ onStart: async (_, signal) => {
+      validating.resolve(signal);
+      await gate.promise;
+    } });
+    try {
+      const ctrl = new AbortController();
+      const cancelled = adapter.openSession({ sessionId: "one", cwd: "/tmp", signal: ctrl.signal });
+      const other = adapter.ready().then(() => "ready", () => "cancelled");
+      const owner = await validating.promise;
+      ctrl.abort();
+      await expect(cancelled).rejects.toThrow("cancelled");
+      expect(owner.aborted).toBe(false);
+      await adapter.dispose();
+      expect(owner.aborted).toBe(true);
+      expect(await other).toBe("cancelled");
+      expect([starts, closes]).toEqual([1, 1]);
+    } finally {
+      gate.resolve();
+      MuseHost.spawn = original;
+    }
+  });
+
+  test("no-log reopen skips unsupported resume and requests a full seed", async () => {
+    const { host, commands } = fakeHost(STARTED);
+    const adapter = new MuseHarnessAdapter({ host: host as MuseHost, hostOptions: { sessionLog: false } });
+    const session = await adapter.openSession({ sessionId: "oc", cwd: "/tmp", resumeSessionId: "old" });
+    expect(commands.map(c => c.method)).toEqual(["session/start"]);
+    expect(session.resumeOutcome).toBe("resume_fallback");
+    await session.close();
+  });
+
+  test("an aborted model switch cannot race a second selection on the same chat", async () => {
+    const started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+    const models: string[] = [];
+    const registry = new MuseSessionRegistry({
+      openSession: async () => ({
+        info: { model: "a" }, subscribe: async function* () {}, close: async () => {},
+        setModel: async (model: string) => { models.push(model); started.resolve(); await gate.promise; },
+      }),
+    } as unknown as MuseHarnessAdapter);
+    const ctrl = new AbortController();
+    await registry.get("one", "/tmp", "a");
+    const change = registry.get("one", "/tmp", "b", [], "", { signal: ctrl.signal });
+    await started.promise;
+    ctrl.abort();
+    await expect(change).rejects.toThrow("cancelled");
+    await expect(registry.get("one", "/tmp", "a")).rejects.toThrow("switch still pending");
+    await registry.get("other", "/tmp", "a");
+    gate.resolve();
+    await Bun.sleep(1);
+    await registry.get("one", "/tmp", "a");
+    expect(models).toEqual(["b", "a"]);
+    await registry.shutdown();
+  });
   test("shutdown settles a stream that was still waiting for a turn", async () => {
     const h = fakeHost();
     const session = MuseHarnessSession.fromNativeSession(h.host, { sessionId: "oc", cwd: "/tmp" }, "n");
