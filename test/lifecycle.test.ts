@@ -1997,6 +1997,7 @@ describe("MuseSessionRegistry tools", () => {
   test("a late result from before replacement cannot satisfy a new call", async () => {
     const bridges: HarnessToolBridge[] = [];
     const adapter = new MuseHarnessAdapter();
+    adapter.ready = async () => {}; // The fake sessions below need no installed Muse CLI.
     adapter.openSession = async ({ toolBridge }) => {
       bridges.push(toolBridge!);
       return MuseHarnessSession.fromNativeSession(
