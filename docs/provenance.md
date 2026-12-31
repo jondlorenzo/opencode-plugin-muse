@@ -232,7 +232,15 @@ marker shown in the transcript.
 3946422e76878d3c880209024098ce24c5dd5cd86d1e623e88491fdb2ff17ad8
 ```
 
-`bash scripts/repro.sh` checks the 1.6.0 hash. The release gate also
+In 1.7.0, `82fa717` loads the server module at setup so OpenCode
+supplies the plugin SDK. The SDK still defines the plugin and constructs
+the provider and model records. The 224-file provider build has this hash:
+
+```text
+d8f408ad0d90be49e017addb613f7250ef606a481de35dd5fb58ac803c1cbd91
+```
+
+`bash scripts/repro.sh` checks this hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.
 

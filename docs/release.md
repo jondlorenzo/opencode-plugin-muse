@@ -168,14 +168,43 @@ this checkout. The release rule is:
   review date;
 - **low or none:** record the result and proceed.
 
-**Accepted exception (2026-12-09, reviewed 2026-12-30, review again by
-2027-02-28):** `scripts/audit-tar-exception.mjs` allows one high finding
+### 1.7.0: OpenCode supplies the plugin SDK
+
+OpenCode supplies `@opencode/plugin` when it calls `setup`. A required peer
+made npm install the SDK and its dependencies in a clean app. Marking the
+peer optional reduced the Linux install from 230 packages to 11 including
+the plugin. Both `npm install` and `opencode plugin add` produced clean audits.
+The release check rejects a runtime copy of `@opencode/plugin`, compiles a
+standalone TypeScript consumer and blocks every high or critical finding.
+Before publishing, load the packed plugin in the oldest supported and
+current OpenCode CLIs. A standalone import skips activation and cannot
+verify that the host supplies the SDK.
+
+### Development checkout
+
+The `glob` and `minimatch` overrides apply only under `@opencode/util`.
+Remove them when its direct and nested dependencies resolve to patched
+versions. Recheck the lockfile after each SDK upgrade.
+
+The existing checkout override for `tar@8.1.5` has a compatibility problem:
+`pacote@21.5.1` expects the tar 7 stream API. A local directory pack failed
+with both 8.1.5 and 8.2.3. The supported 7.5.24 passed but had high-severity
+advisories. On Linux, file traces of the build and offline suite showed no
+reads of the checkout's tar implementation. npm uses its own copy during
+installation. Keep the checkout's `pacote` out of packaging and extraction.
+Recheck when [pacote supports tar 8](https://github.com/npm/pacote/pull/561),
+before adding any installer code, or by 2027-02-28 UTC. Verify both a
+directory pack and a clean extraction along with the audit.
+
+### Historical exception through 1.6.0
+
+For those releases, `scripts/audit-tar-exception.mjs` allowed one high finding
 in the indirect dependency `tar@7.5.24`. Each advisory ID and severity
 must match the 33 reviewed records. Every path in `npm explain tar` must
 pass from this package through `@opencode/plugin@2.6.7` and then
 `@opencode/util@2.6.7`. The installed locations must match the audit.
-Any other high or critical finding blocks release. The exception expires
-at the start of 2027-02-28 UTC. A clean audit needs no exception.
+Any other high or critical finding blocked release. The old check expires
+at the start of 2027-02-28 UTC. Current builds do not use that exception.
 
 ### 1.6.0 packed-install review
 

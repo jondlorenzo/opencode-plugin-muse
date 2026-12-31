@@ -30,11 +30,12 @@ const file = process.argv[2];
 const report = JSON.parse(readFileSync(file, "utf8"));
 const entry = Array.isArray(report) ? report[0] : report;
 const paths = (entry?.files ?? []).map((item) => item.path);
-const required = ["dist/index.js", "package.json", "README.md", "LICENSE"];
+const required = ["dist/index.js", "dist/plugin.js", "dist/tui.js", "package.json", "README.md", "LICENSE"];
 const forbidden = [
   ["src/", (path) => path.startsWith("src/")],
   ["test/", (path) => path.startsWith("test/")],
   ["scratch/", (path) => path.startsWith("scratch/")],
+  ["private SDK declarations", (path) => path.endsWith("/plugin.d.ts")],
   ["docs/", (path) => path.startsWith("docs/")],
   [".env", (path) => path === ".env" || path.startsWith(".env.")],
 ];
@@ -63,27 +64,43 @@ npm init -y >/dev/null
 npm install --no-audit --no-fund "$TARBALL" >/dev/null
 
 echo "== dependency audit =="
-npm audit --omit=dev --json > "$ROOT/scratch/r31-audit.json" || true
-npm explain tar --json > "$ROOT/scratch/r31-explain.json" || true
-cd "$ROOT"
-# Narrow tar exception (tar@7.5.24 only, review by 2027-02-28); see docs/release.md.
-# The helper fails closed on critical/other highs, new advisories, changed
-# versions or ancestry, missing or malformed evidence, and expiry. A clean
-# audit needs no waiver and passes without explain evidence.
-node scripts/audit-tar-exception.test.mjs
-node scripts/audit-tar-exception.mjs scratch/r31-audit.json scratch/r31-explain.json
+# Preserve the regression checks for the 1.6.0 release branch. New installs
+# must pass the audit without its tar waiver.
+node "$ROOT/scripts/audit-tar-exception.test.mjs"
+npm audit --omit=dev --audit-level=high --json > "$ROOT/scratch/r31-audit.json"
+node --input-type=module - "$ROOT/scratch/r31-audit.json" <<'NODE'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const report = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const { high, critical, moderate, total } = report.metadata.vulnerabilities;
+assert.equal(total, Object.keys(report.vulnerabilities).length);
+assert.equal(high, 0);
+assert.equal(critical, 0);
+const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+for (const path of Object.keys(lock.packages)) {
+  assert(!path.endsWith("node_modules/@opencode/plugin"), `runtime SDK dependency: ${path}`);
+}
+console.log(`audit: ${moderate} moderate, ${high} high, ${critical} critical`);
+NODE
 
 echo "== installed package import =="
-cd "$APP"
 node --input-type=module -e '
 const name = "@jonathand34/opencode-plugin-muse";
 const imported = await import(name);
-if (typeof imported.default !== "object" && typeof imported.default !== "function") {
-  console.error(`${name}: missing default export`);
-  process.exit(1);
-}
+if (typeof imported.default?.setup !== "function" || imported.default !== imported.MusePlugin)
+  throw new Error("missing server setup or mismatched exports");
 console.log(`${name}: default export loaded (${typeof imported.default})`);
+const tui = await import(`${name}/tui`);
+if (typeof tui.default.setup !== "function") throw new Error("missing TUI setup");
 '
+
+echo "== standalone TypeScript consumer =="
+cat > consumer.mts <<'TS'
+import server from "@jonathand34/opencode-plugin-muse";
+import tui from "@jonathand34/opencode-plugin-muse/tui";
+const ids: string[] = [server.id, tui.id];
+TS
+"$ROOT/node_modules/.bin/tsc" --strict --noEmit --module nodenext --target es2022 --typeRoots ./empty-types consumer.mts
 
 echo "== packaged doctor without Bun =="
 node --input-type=module <<'NODE'

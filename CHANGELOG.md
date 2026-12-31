@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.0
+
+- Muse Bridge now uses the plugin SDK that OpenCode supplies at startup.
+  A clean npm install on Linux dropped from 230 packages to 11. Existing
+  OpenCode configurations keep working without changes.
+- If you call the server plugin's `setup()` yourself outside OpenCode,
+  provide `@opencode/plugin@^2.4.4`. You can still import both entry points
+  and run the doctor without installing the SDK.
+
 ## 1.6.0
 
 - Opening a second directory in one OpenCode server now registers Muse

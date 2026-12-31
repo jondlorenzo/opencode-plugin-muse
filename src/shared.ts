@@ -23,7 +23,11 @@
  * cause (env, config, rebuild) must be allowed to try again. Cleanup of an
  * active claim releases it immediately, so hot reloads re-claim cleanly.
  */
+export const PLUGIN_ID = "opencode-muse";
 export type ActivationOutcome = "active" | { readonly refused: string };
+
+// Public notice helpers also work in a TypeScript project without @types/node.
+export type Environment = Readonly<Record<string, string | undefined>>;
 
 export type ActivationClaim =
   | {

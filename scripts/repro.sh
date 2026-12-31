@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Location and host lifecycle. Earlier hashes: docs/provenance.md.
-EXPECTED=3946422e76878d3c880209024098ce24c5dd5cd86d1e623e88491fdb2ff17ad8
+# Host-provided OpenCode SDK. Earlier hashes: docs/provenance.md.
+EXPECTED=d8f408ad0d90be49e017addb613f7250ef606a481de35dd5fb58ac803c1cbd91
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 

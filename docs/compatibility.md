@@ -15,6 +15,19 @@ the native-history default are not promised.
 
 ## Tested versions
 
+### 1.7.0: host-provided plugin SDK
+
+The server loads `@opencode/plugin` at setup. OpenCode CLI supplies its
+own copy. Other hosts that call `setup` must provide the optional peer
+(`@opencode/plugin` `^2.4.4`). Importing the package, running the doctor,
+and using the TUI entry require no SDK installation.
+
+On Linux (WSL2), OpenCode 2.4.4 and 2.7.0 installed a test tarball via
+`plugin add` against a local registry. Both discovered the fixture model
+without an installed SDK. With the npm-installed tarball, each returned
+the requested text from Muse Ember 1.1 using Muse CLI 1.5.5, an existing
+login and a populated catalog.
+
 ### 1.6.0 host lifetime
 
 On Linux (WSL2), OpenCode 2.7.0 and Muse CLI 1.5.5 returned the same eight
