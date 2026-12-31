@@ -64,74 +64,14 @@ npm install --no-audit --no-fund "$TARBALL" >/dev/null
 
 echo "== dependency audit =="
 npm audit --omit=dev --json > "$ROOT/scratch/r31-audit.json" || true
+npm explain tar --json > "$ROOT/scratch/r31-explain.json" || true
 cd "$ROOT"
-node --input-type=module - scratch/r31-audit.json <<'NODE'
-import { readFileSync } from "node:fs";
-
-const file = process.argv[2];
-const report = JSON.parse(readFileSync(file, "utf8"));
-const counts = report?.metadata?.vulnerabilities;
-if (counts === undefined) {
-  console.error("audit: no metadata.vulnerabilities in npm audit output");
-  process.exit(1);
-}
-const high = Number(counts.high ?? 0);
-const critical = Number(counts.critical ?? 0);
-const moderate = Number(counts.moderate ?? 0);
-const flagged = Object.entries(report?.vulnerabilities ?? {})
-  .filter(([, info]) => info.severity === "high" || info.severity === "critical")
-  .map(([name]) => name);
-const pkg = JSON.parse(readFileSync("package.json", "utf8"));
-const direct = new Set(Object.keys(pkg.dependencies ?? {}));
-// Existing @opencode/plugin -> @opencode/util exception, review by 2027-02-28.
-// See docs/release.md, Dependency gate, for the packed-install review.
-const waivedChain = new Set([
-  "@jonathand34/opencode-plugin-muse",
-  "@opencode/plugin",
-  "@opencode/util",
-  "@opencode/ai",
-  "@opencode/client",
-  "@opencode/protocol",
-  "@opencode/schema",
-  "@effect/platform",
-  "@effect/platform-node",
-  "@effect/platform-node-shared",
-  "effect",
-  "cross-spawn",
-  "tar",
-  "glob",
-  "minimatch",
-  "pacote",
-  "cacache",
-  "ignore-walk",
-  "npm-packlist",
-  "npm-package-arg",
-  "node-gyp",
-  "@npmcli/arborist",
-  "@npmcli/config",
-  "@npmcli/map-workspaces",
-  "@npmcli/metavuln-calculator",
-  "@npmcli/package-json",
-  "@npmcli/run-script",
-]);
-// @opencode/plugin is a direct dependency but is flagged only through util;
-// waiving the chain necessarily waives its name. Every other direct
-// dependency blocks on high/critical.
-const waivedDirect = new Set(["@opencode/plugin"]);
-const blocked = flagged.filter(
-  (name) => (direct.has(name) && !waivedDirect.has(name)) || !waivedChain.has(name),
-);
-if (blocked.length > 0) {
-  console.error(`audit: high/critical outside the waived util chain: ${blocked.join(", ")}; release blocked`);
-  process.exit(1);
-}
-if (flagged.length > 0) {
-  console.error(
-    `audit WAIVER (review 2027-02-28): ${flagged.length} high/critical confined to the @opencode/util chain: ${flagged.join(", ")}`,
-  );
-}
-console.log(`audit: ${moderate} moderate, ${high} high, ${critical} critical`);
-NODE
+# Narrow tar exception (tar@7.5.24 only, review by 2027-02-28); see docs/release.md.
+# The helper fails closed on critical/other highs, new advisories, changed
+# versions or ancestry, missing or malformed evidence, and expiry. A clean
+# audit needs no waiver and passes without explain evidence.
+node scripts/audit-tar-exception.test.mjs
+node scripts/audit-tar-exception.mjs scratch/r31-audit.json scratch/r31-explain.json
 
 echo "== installed package import =="
 cd "$APP"

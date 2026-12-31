@@ -166,18 +166,25 @@ this checkout. The release rule is:
 - **low or none:** record the result and proceed.
 
 **Accepted exception (2026-12-09, reviewed 2026-12-30, review again by
-2027-02-28):** retain the existing exception for findings confined to the
-`@opencode/plugin` → `@opencode/util` dependency chain. The release script
-lists the permitted packages and prints the waived names. High or critical
-findings in other dependencies still block publication.
+2027-02-28):** the release script enforces this exception narrowly, through
+`scripts/audit-tar-exception.mjs` (self-tested on every release check). It
+waives only a single non-direct high in `tar@7.5.24` whose advisories are
+all among the 33 known IDs, where every `npm explain tar` ancestry path in
+the packed install runs `@jonathand34/opencode-plugin-muse` →
+`@opencode/plugin@2.6.7` → `@opencode/util@2.6.7` → … → `tar`, the explained
+locations exactly match the audit's `tar` nodes, and the UTC date is before
+2027-02-28. A critical or other high finding, a new advisory, a changed
+version or path, missing or malformed audit/explain evidence, or the review
+date blocks the release. A clean audit needs no waiver and passes.
 
 ### 1.6.0 packed-install review
 
 The candidate's clean install reported 22 moderate packages, one high
 (`tar`) and zero critical. npm listed 38 advisories, including an additional
 [`glob` directory matching issue](https://github.com/advisories/GHSA-ph72-6qx5-m2gq).
-The existing `@opencode/util` exception still applies. Dependency pins
-and the review deadline are unchanged.
+The existing `tar` exception still applies, now enforced as narrowly as
+described above using the packed install's audit and `npm explain tar`
+evidence. Dependency pins and the review deadline are unchanged.
 
 ### 1.5.1 and 1.5.2 packed-install review
 
