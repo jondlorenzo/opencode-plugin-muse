@@ -13,6 +13,8 @@ import {
 import { envWithoutMetaApiKey } from "./child-env.js";
 import { packageVersion } from "./version.js";
 
+export { MspError };
+
 /** Suffix Muse appends to a model id to select its contributor variant. */
 export const CONTRIBUTOR_SUFFIX = "-contributor";
 
