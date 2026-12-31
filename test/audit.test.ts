@@ -436,6 +436,16 @@ describe("E10: audit(render).ok over generated prompts", () => {
     expect(audit(render)).toEqual({ ok: true, failures: [] });
   });
 
+  test("a zero body cap loses no text from a whitespace-only result", () => {
+    const render = renderTranscriptDetailed(asPrompt([{
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: "t0", toolName: "lookup", output: { type: "text", value: " " } }],
+    }]), { maxTotalChars: 136, maxToolResultChars: 0 });
+    expect(render.text).toContain("(no content was returned)");
+    expect(render.charsOmitted).toBe(0);
+    expect(audit(render).failures).toEqual([]);
+  });
+
   test("the generated render always audits clean", () => {
     fc.assert(
       fc.property(

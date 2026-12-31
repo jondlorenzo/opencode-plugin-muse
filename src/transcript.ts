@@ -467,8 +467,6 @@ function toolResultUnit(id: string, name: string, status: string, body: string):
     sourceChars: body.trim().length > 0 ? body.length : 0,
     tool: true,
     read(limit) {
-      const full = rewritten();
-      const clipped = clip(full.text, limit);
       if (body.trim().length === 0) {
         // `status` is already `unknown` for this case; a body is still needed so
         // the block does not look like a successful empty result.
@@ -477,10 +475,12 @@ function toolResultUnit(id: string, name: string, status: string, body: string):
           `${open}\n${rendered}${close}`,
           0,
           0,
-          clipped.omitted,
+          0,
           0,
         );
       }
+      const full = rewritten();
+      const clipped = clip(full.text, limit);
       if (clipped.omitted > 0) {
         const markerText = marker(clipped.omitted, "block");
         const keptChars = clipped.text.length - survivingExpansion(clipped.text.length, full);
