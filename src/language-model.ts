@@ -493,7 +493,7 @@ export class MuseLanguageModel implements LanguageModelV3 {
     // checkpoint suppression and the agent-switch signal: a preamble
     // travelling in the turn does not displace a held prompt, measured
     // 2026-12-22, and steps that deliver no user turn defer the switch).
-    const historyState = live.historyState(preamble);
+    let historyState = live.historyState(preamble);
     const deliveringUser = pendingUserTurns(fresh) !== undefined;
     if (
       !live.hasActiveTurn &&
@@ -505,6 +505,14 @@ export class MuseLanguageModel implements LanguageModelV3 {
       wasFresh = true;
       baseline = 0;
       fresh = options.prompt;
+    } else if (deliveringUser && live.needsToolRefresh(toolDefs)) {
+      // Keep the already reconciled slice: resuming must not replay a previous
+      // adjacent user message or the digest of a native compaction.
+      live = await this.registry.get(sessionID, directory, this.modelId, toolDefs, preamble, {
+        refresh: live, signal: options.abortSignal,
+      });
+      wasFresh = true;
+      historyState = live.historyState(preamble);
     }
 
     // Resolve tool calls Muse parked on.

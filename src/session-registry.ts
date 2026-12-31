@@ -6,7 +6,7 @@ import type { HistoryInput } from "./history.js";
 import { bounded, DEFAULT_ACK_DEADLINE_MS, type HistoryCompactedEvent } from "./session.js";
 import type { TruncationKind } from "./transcript.js";
 import { StreamConverter } from "./convert.js";
-import { firstDivergence, promptContainsCompactionFingerprint, sha256 } from "./fingerprint.js";
+import { firstDivergence, promptContainsCompactionFingerprint, sha256, stableStringify } from "./fingerprint.js";
 import { openJournal, type Journal, type JournalCall } from "./journal.js";
 import { appendLedgerRow, appendUsage, type HistoryRow } from "./usage-ledger.js";
 import {
@@ -37,6 +37,10 @@ export interface ToolDefinition {
   readonly inputSchema: Record<string, unknown>;
 }
 
+function toolFingerprint(tools: readonly ToolDefinition[]): string {
+  return sha256(stableStringify([...tools].sort((a, b) => a.name.localeCompare(b.name))));
+}
+
 /** Durable OpenCode session id -> native Muse session id mapping. */
 export interface SessionStore {
   get(key: string): Promise<string | undefined>;
@@ -48,6 +52,7 @@ interface OpenHistory {
   readonly fingerprints?: readonly string[];
   readonly nativeWindow?: LanguageModelV3Prompt;
   readonly replace?: LiveSession;
+  readonly refresh?: LiveSession;
 }
 
 /** The compaction hook's native window, kept until the next primary request. */
@@ -301,6 +306,7 @@ export class LiveSession {
   private restoredUndeliveredPreamble = false;
   private fresh = true;
   private model: string | null;
+  private readonly openedTools: string;
   private nativeHasHistoryValue: boolean;
   private stepNumber = 0;
   private stepSeed: "delta" | "full" = "delta";
@@ -496,6 +502,7 @@ export class LiveSession {
     this.nativeHasHistoryValue = nativeHasHistory;
     this.muse = muse;
     this.model = muse.info.model;
+    this.openedTools = toolFingerprint(toolsRef.current);
     this.preamble = developerPrompt.trim();
     this.nativePreambleHash =
       nativeDeveloperPrompt && this.preamble.length > 0 ? sha256(this.preamble) : "";
@@ -519,6 +526,12 @@ export class LiveSession {
    */
   setTools(tools: ReadonlyArray<ToolDefinition>): void {
     this.toolsRef.current = [...tools];
+  }
+
+  // The bridge checks current permissions on every call. Muse itself caches
+  // the definitions it saw on open, even if a continuation changed the list.
+  needsToolRefresh(tools: readonly ToolDefinition[]): boolean {
+    return !this.hasActiveTurn && !this.pendingCount() && this.openedTools !== toolFingerprint(tools);
   }
 
   get promptLength(): number {
@@ -1490,10 +1503,16 @@ export class MuseSessionRegistry {
     const signal = history?.signal ? AbortSignal.any([history.signal, this.lifetime.signal]) : this.lifetime.signal;
     signal.throwIfAborted();
     const existing = this.sessions.get(openCodeSessionId);
-    if (history?.replace && existing !== history.replace) {
+    const refresh = history?.refresh;
+    if ((history?.replace || refresh) && existing !== (history?.replace ?? refresh)) {
       throw new Error("Muse session changed during history replacement");
     }
-    if (existing && !history?.replace) {
+    if (refresh) {
+      if (refresh.hasActiveTurn || refresh.pendingCount()) throw new Error("Muse session became busy during tool refresh");
+      this.sessions.delete(openCodeSessionId);
+      await refresh.close();
+      signal.throwIfAborted();
+    } else if (existing && !history?.replace) {
       if (existing.muse.hostExited === true) {
         // Its native session is durable and idle on the host; the stored id is
         // what the reopen resumes. Closing here only releases local state.
@@ -1517,9 +1536,9 @@ export class MuseSessionRegistry {
     // Refresh the prompt policy before deciding whether a stored session can resume.
     if (this.adapter.ready) await bounded(this.adapter.ready(), DEFAULT_ACK_DEADLINE_MS, signal, "host startup");
     const key = storeKey(openCodeSessionId);
-    let own = (await this.store?.get(key)) || undefined;
-    let transcript = own ? parseFingerprints(await this.store?.get(`${key}:transcript`)) : [];
-    let compactions = own ? parseFingerprints(await this.store?.get(`${key}:compaction`)) : [];
+    let own = refresh?.muse.nativeSessionId ?? ((await this.store?.get(key)) || undefined);
+    let transcript = refresh ? [...refresh.transcriptFingerprints] : own ? parseFingerprints(await this.store?.get(`${key}:transcript`)) : [];
+    let compactions = refresh ? [...refresh.compactionFingerprints] : own ? parseFingerprints(await this.store?.get(`${key}:compaction`)) : [];
     const stored = own ? await this.store?.get(`${key}:preamble`) : undefined;
     // Check cold rewinds before session/resume. A digest appearing somewhere
     // in a divergent prompt does not prove that the rest of it is unchanged.
@@ -1646,6 +1665,7 @@ export class MuseSessionRegistry {
     this.compactionBySession.set(openCodeSessionId, compactions);
     live.setTranscriptFingerprints(transcript);
     live.setCompactionFingerprints(compactions);
+    if (refresh?.nativeCheckpoint && live.resumed) live.markNativeCheckpoint();
     // Restore the one bit that matters across a restart: a preamble was
     // delivered, but the current agent provided none, so the clearance is
     // still owed. A fresh native session instead overwrites the flag with

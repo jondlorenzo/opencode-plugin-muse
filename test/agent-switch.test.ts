@@ -119,6 +119,70 @@ function build(
 const earlier = JSON.stringify(fingerprintTranscript([user("earlier")] as LanguageModelV3CallOptions["prompt"]));
 
 describe("agent switch deltas", () => {
+  test("refresh changed tool definitions only on an idle user turn, retaining native history", async () => {
+    const commands: RecordedCommand[] = [], sessions: MuseHarnessSession[] = [], opens: RecordedOpen[] = [];
+    const registry = new MuseSessionRegistry(build(commands, sessions, true, opens));
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, registry, "muse");
+    const a = { type: "function" as const, name: "one", inputSchema: { type: "object" as const, required: ["key"] } };
+    const b = { ...a, name: "two" };
+    const prompt: unknown[] = [];
+    const turn = async (text: string, tools: LanguageModelV3CallOptions["tools"]) => {
+      prompt.push(user(text));
+      await model.doStream({ ...request([...prompt], ""), tools });
+      completeTurn(sessions.at(-1)!);
+      await waitFor(() => !registry.peek("oc")?.hasActiveTurn);
+      prompt.push(ack);
+    };
+    try {
+      await turn("first", [a, b]);
+      const live = registry.peek("oc")!;
+      live.setActiveTurn(true, "running");
+      expect(live.needsToolRefresh([b])).toBe(false);
+      live.setActiveTurn(false);
+      live.pending.set("waiting", {} as never);
+      expect(live.needsToolRefresh([b])).toBe(false);
+      live.pending.clear();
+      await turn("second", [b, a]);
+      expect(sessions).toHaveLength(1);
+      a.inputSchema.required[0] = "updated";
+      await turn("third", [a, b]);
+      await turn("fourth", [a]);
+      await turn("fifth", [{ ...a, description: "updated" }, b]);
+      expect(opens.map(o => o.resumeSessionId)).toEqual([undefined, "native-0", "native-0", "native-0"]);
+      expect(turnText(commands, 2)).toBe("third");
+      expect(turnText(commands, 4)).toBe("fifth");
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
+  test("a tool refresh retains the native compaction digest without replaying it", async () => {
+    const previous = process.env.MUSE_NATIVE_HISTORY;
+    process.env.MUSE_NATIVE_HISTORY = "1";
+    const commands: RecordedCommand[] = [], sessions: MuseHarnessSession[] = [], opens: RecordedOpen[] = [];
+    const registry = new MuseSessionRegistry(build(commands, sessions, true, opens));
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, registry, "muse");
+    const digest = "Conversation digest (opencode-owned history):\n\nUser: earlier";
+    const fingerprint = fingerprintCompactionOutput(digest);
+    try {
+      await model.doStream(request([user("earlier")], ""));
+      completeTurn(sessions[0]!);
+      await waitFor(() => !registry.peek("oc")?.hasActiveTurn);
+      await registry.recordCompaction("oc", fingerprint);
+      registry.markNativeCompaction("oc", { fingerprint, windowMessages: 1 });
+      await model.doStream({
+        ...request([user(digest), user("next")], ""),
+        tools: [{ type: "function", name: "other", inputSchema: { type: "object" } }],
+      });
+      expect(opens[1]?.resumeSessionId).toBe("native-0");
+      expect(registry.peek("oc")?.nativeCheckpoint).toBe(true);
+      expect(turnText(commands, 1)).toBe("next");
+    } finally {
+      if (previous === undefined) delete process.env.MUSE_NATIVE_HISTORY;
+      else process.env.MUSE_NATIVE_HISTORY = previous;
+      await registry.shutdown();
+    }
+  });
   for (const delivery of ["pass", "unknown"] as const) {
     test(`filtered system arrives once on a ${delivery} full replay, separate from tool data`, async () => {
       const commands: RecordedCommand[] = [];
