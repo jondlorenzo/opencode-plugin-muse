@@ -107,6 +107,46 @@ function fakeController(): {
 }
 
 describe("MuseHarnessSession construction", () => {
+  test("host death releases a leave listener even after the command was accepted", async () => {
+    const dead = new AbortController();
+    const admitted = Promise.withResolvers<void>();
+    const { host } = fakeHost();
+    let detached = false;
+    host.connection.addNotificationListener = () => () => { detached = true; };
+    host.connection.command = async (method, _, opts) => {
+      if (method === "session/start") return { session: { sessionId: "native" } };
+      admitted.resolve();
+      return { commandId: opts?.commandId, status: "accepted" };
+    };
+    const session = await MuseHarnessSession.create({ ...host, stopped: dead.signal }, { sessionId: "oc", cwd: "/tmp" });
+    const closing = session.close();
+    await admitted.promise;
+    dead.abort();
+    await closing;
+    expect(detached).toBe(true);
+  });
+
+  test("a late start reply cannot release an id another session owns", async () => {
+    const { host } = fakeHost();
+    const ctrl = new AbortController();
+    const gate = Promise.withResolvers<Record<string, unknown>>();
+    let leaves = 0;
+    host.connection.command = async method => {
+      if (method === "session/start") return gate.promise;
+      if (method === "session/leave") leaves++;
+      return { session: { sessionId: "native" } };
+    };
+    const first = MuseHarnessSession.create(host, { sessionId: "a", cwd: "/tmp", signal: ctrl.signal });
+    ctrl.abort();
+    await expect(first).rejects.toThrow("cancelled");
+    const owner = await MuseHarnessSession.create(host, { sessionId: "b", cwd: "/tmp", resumeSessionId: "native" });
+    gate.resolve({ session: { sessionId: "native" } });
+    await Bun.sleep(1);
+    expect(leaves).toBe(0);
+    await owner.close();
+    expect(leaves).toBe(1);
+  });
+
   test.each(["commandRejected", "sessionInUse", "invalidParams", "methodNotFound", "notFound"])(
     "resume refusal %s does not start a second session", async kind => {
       const { host } = fakeHost();

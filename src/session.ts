@@ -213,6 +213,7 @@ interface SessionConnection {
 
 export interface SessionHost {
   readonly connection: SessionConnection;
+  readonly stopped?: AbortSignal;
   registerSink(sink: NotificationSink): void;
   unregisterSink(sessionId: string): void;
   /** Grants from the handshake, when the host can report them. */
@@ -291,6 +292,7 @@ export function bounded<T>(
 const reservations = new WeakMap<SessionHost, Set<string>>();
 
 async function leaveNative(host: SessionHost, sessionId: string): Promise<void> {
+  if (host.stopped?.aborted) return;
   const { connection } = host;
   const commandId = connection.mintCommandId();
   const release = Promise.withResolvers<string>();
@@ -304,7 +306,7 @@ async function leaveNative(host: SessionHost, sessionId: string): Promise<void> 
       if (!off || ack.status !== "accepted" || ack.commandId !== commandId) return false;
       return (await release.promise) === "released";
     };
-    if (await bounded(leave(), host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, undefined, "session/leave")) {
+    if (await bounded(leave(), host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, host.stopped, "session/leave")) {
       reservations.get(host)?.delete(sessionId);
     }
   } finally {
@@ -587,7 +589,8 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
         message: "Muse did not grant sessionMcp; the tool bridge cannot start",
       });
     }
-    const { signal } = input;
+    const signal = input.signal && host.stopped
+      ? AbortSignal.any([input.signal, host.stopped]) : input.signal ?? host.stopped;
     signal?.throwIfAborted();
     const deadline = host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS;
     // The listener is assigned once the session exists: the host cannot call a
@@ -671,7 +674,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
         // microtask turn as cancellation must have exactly one owner.
         void work.then(async value => {
           const id = (value.session as { sessionId?: string })?.sessionId;
-          if (!id || (resumeId !== undefined && id !== resumeId)) return;
+          if (!id || (resumeId === undefined ? held.has(id) : id !== resumeId)) return;
           held.add(id);
           await leaveNative(host, id);
         }, () => {
@@ -688,6 +691,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       const session = result?.session as Record<string, unknown> | undefined;
       const nativeId = typeof session?.sessionId === "string" ? session.sessionId : input.sessionId;
       if (resumed && nativeId !== input.resumeSessionId) throw new Error("Muse resumed a different session");
+      if (!resumed && held.has(nativeId)) throw new Error("Muse returned an already reserved session");
       owned = nativeId;
       held.add(nativeId);
       signal?.throwIfAborted();
@@ -713,7 +717,10 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       return created;
     } catch (error) {
       await bridgeServer?.close().catch(() => undefined);
-      if (owned !== undefined) await leaveNative(host, owned).catch(() => undefined);
+      if (owned !== undefined) {
+        const cleanup = leaveNative(host, owned).catch(() => undefined);
+        if (!signal?.aborted) await cleanup;
+      }
       throw error;
     }
   }

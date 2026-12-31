@@ -1460,31 +1460,33 @@ export class MuseSessionRegistry {
     developerPrompt?: string,
     history?: OpenHistory,
   ): Promise<LiveSession> {
+    const signal = history?.signal ? AbortSignal.any([history.signal, this.lifetime.signal]) : this.lifetime.signal;
     return this.serial(openCodeSessionId, () =>
-      this.getInner(openCodeSessionId, cwd, model, tools, developerPrompt, history),
-    );
+      this.getInner(openCodeSessionId, cwd, signal, model, tools, developerPrompt, history), signal);
   }
 
   // Keep a late step write from republishing an id during its replacement.
-  private async serial<T>(openCodeSessionId: string, work: () => Promise<T>): Promise<T> {
+  private async serial<T>(openCodeSessionId: string, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const prev = this.getChains.get(openCodeSessionId);
-    const run = (prev ?? Promise.resolve()).then(work);
+    const wait = prev && signal ? bounded(prev, DEFAULT_ACK_DEADLINE_MS, signal, "session queue") : prev;
+    const run = (wait ?? Promise.resolve()).then(work);
+    // A cancelled waiter returns immediately. Its successor must still
+    // wait for the original owner before touching the same native session.
     const tail = run.then(
       () => undefined,
-      () => undefined,
+      () => prev,
     );
     this.getChains.set(openCodeSessionId, tail);
-    try {
-      return await run;
-    } finally {
-      // Only the last waiter clears the slot; a later `get` chains on `tail`.
+    void tail.then(() => {
       if (this.getChains.get(openCodeSessionId) === tail) this.getChains.delete(openCodeSessionId);
-    }
+    });
+    return run;
   }
 
   private async getInner(
     openCodeSessionId: string,
     cwd: string,
+    signal: AbortSignal,
     model?: string,
     /**
      * The tools this session's next step offers; the bridge serves them.
@@ -1500,7 +1502,6 @@ export class MuseSessionRegistry {
     history?: OpenHistory,
   ): Promise<LiveSession> {
     if (this.retiring) await this.retiring;
-    const signal = history?.signal ? AbortSignal.any([history.signal, this.lifetime.signal]) : this.lifetime.signal;
     signal.throwIfAborted();
     const existing = this.sessions.get(openCodeSessionId);
     const refresh = history?.refresh;

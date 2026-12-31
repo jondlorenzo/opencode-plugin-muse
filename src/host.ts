@@ -471,6 +471,7 @@ export class MuseHost {
    * alive, so callers that cache the host (the adapter) can drop it.
    */
   readonly gone: Promise<HostDeathReason>;
+  readonly stopped: AbortSignal;
   private readonly child: MuseServeChild;
   private readonly sinks = new Map<string, NotificationSink>();
   private closed = false;
@@ -492,6 +493,11 @@ export class MuseHost {
     this.gone = new Promise<HostDeathReason>((resolve) => {
       this.resolveGone = resolve;
     });
+    // One subscription per host. Short-lived waits can detach from the
+    // signal instead of accumulating promise handlers until the host exits.
+    const lifetime = new AbortController();
+    this.stopped = lifetime.signal;
+    void this.gone.then(reason => lifetime.abort(new Error(`Muse host stopped: ${reason}`)));
   }
 
   static async spawn(options: MuseHostOptions = {}): Promise<MuseHost> {

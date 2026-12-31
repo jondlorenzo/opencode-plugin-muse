@@ -28,6 +28,29 @@ import {
 const STARTED = { "session/start": { session: { sessionId: "native-1", modelId: "muse-spark-1.3" } } };
 
 describe("Location host lifetime", () => {
+  test("cancelling a queued open never lets a successor overtake the first owner", async () => {
+    const gate = Promise.withResolvers<void>();
+    let opens = 0;
+    const registry = new MuseSessionRegistry({
+      openSession: async () => {
+        opens++;
+        await gate.promise;
+        return MuseHarnessSession.create(fakeHost(STARTED).host, { sessionId: "oc", cwd: "/tmp" });
+      },
+    } as unknown as MuseHarnessAdapter);
+    const ctrl = new AbortController();
+    const first = registry.get("oc", "/tmp");
+    const queued = registry.get("oc", "/tmp", undefined, [], "", { signal: ctrl.signal });
+    ctrl.abort();
+    await expect(queued).rejects.toThrow("queue was cancelled");
+    const last = registry.get("oc", "/tmp");
+    await Bun.sleep(1);
+    expect(opens).toBe(1);
+    gate.resolve();
+    expect(await last).toBe(await first);
+    await registry.shutdown();
+  });
+
   test("one cancelled open leaves shared validation alive; disposal cancels it", async () => {
     const original = MuseHost.spawn;
     let starts = 0, closes = 0;
