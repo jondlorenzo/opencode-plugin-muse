@@ -26,6 +26,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
   const disposed: string[] = [];
   const registered: string[] = [];
   const cold = join(root, "cold");
+  const broken = join(root, "broken-catalog");
   const noLog = join(root, "no-log");
   const delayed = join(root, "delayed-usage"), stalled = join(root, "stalled-usage");
   const attempts: boolean[] = [];
@@ -38,7 +39,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
       provider: { transform: async (fn: (editor: object) => void) => {
         if (fail) throw new Error("registration failed");
         fn({ add: ({ models }: { models: unknown[] }) => {
-          expect(models.length).toBe(directory === noLog ? 0 : 1);
+          expect(models.length).toBe(directory === noLog || directory === broken ? 0 : 1);
           registered.push(directory);
         } });
       } },
@@ -62,14 +63,17 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
     delete process.env.MUSE_PRESET;
     MuseHost.spawn = async (opts = {}) => {
       const cwd = opts.cwd!;
+      spawned.push(cwd);
+      expect(opts.shutdownTimeoutMs).toBe(1000);
       if (cwd === cold) attempts.push(opts.sessionLog!);
       else expect(opts.sessionLog).toBe(false);
-      spawned.push(cwd);
       configs.push(opts.env!.XDG_CONFIG_HOME!);
       return {
         initializeResult: { schema: { fingerprint: "test" }, grantedCapabilities: ["sessionMcp"] },
-        listSelectableModels: async () => (cwd === cold || cwd === noLog) && !opts.sessionLog
-          ? [] : [{ modelId: "muse-ember-1.1" }],
+        listSelectableModels: async () => {
+          if (cwd === broken) throw new Error("catalog unavailable");
+          return (cwd === cold || cwd === noLog) && !opts.sessionLog ? [] : [{ modelId: "muse-ember-1.1" }];
+        },
         connection: { request: async () => {
           if (cwd === stalled) return new Promise(() => {});
           if (cwd !== delayed) return {};
@@ -114,6 +118,10 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
     await load(stalled);
     expect(registered.at(-1)).toBe(stalled);
     expect(disposed.at(-1)).toBe(stalled);
+    process.env.MUSE_HOST_SESSION_LOG = "1";
+    await load(broken);
+    expect(spawned.filter(path => path === broken)).toHaveLength(1);
+    expect(disposed.at(-1)).toBe(broken);
   } finally {
     resetAllowanceWarning();
     for (const cleanup of cleanups.reverse()) await cleanup();
