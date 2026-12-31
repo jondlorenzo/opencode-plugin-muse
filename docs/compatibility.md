@@ -24,12 +24,20 @@ the ephemeral host returned an empty catalog. With logging enabled the
 plugin retries discovery once on a temporary durable host. Explicit
 `sessionLog: false` rules out that retry.
 
-A separate live provider test used a 1.2-second idle interval. The host
-exited between turns, and the next turn resumed the same native session
-and recalled the ticket. A tool registered from the start stayed pending
-for 3.7 seconds on the same host and returned its result. The shipping
-interval is ten minutes. An explicit
-prompt probe or a required strict-mode probe can start inference during setup.
+With the ten-minute default, a timed Linux run began closing the host at
+600 seconds. The next turn resumed the same native session and recalled
+the ticket. A separate run used a 2.2-second interval to check tool
+changes. Muse called a newly added tool, then used its renamed argument
+on the next turn. Both calls stayed pending for 2.7 seconds and returned
+their results. The native ID survived both changes and idle shutdown.
+An explicit prompt probe or a required strict-mode probe can start
+inference during setup.
+
+With logging off, Muse lacks `session/resume`. The bridge starts a new
+session and sends the available conversation. With logging on, only
+`sessionNotFound` triggers that fallback. If Muse accepts a leave request
+but never confirms release, the bridge blocks reuse of that ID on the
+same host. Reload the Location to replace the host.
 
 From 1.6.0 the duplicate guard uses the Location directory as its key.
 Versions 1.4 and 1.5 used a single server key. Avoid mixing versions:

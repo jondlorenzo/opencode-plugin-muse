@@ -19,7 +19,10 @@ retirement during admission, a running turn, a pending tool and a reopen
 that arrives during shutdown. It also covers a completion before the
 start acknowledgment, a reload during a one-off request, and a rewind
 after a native compaction and idle close. The attachment tests cover
-concurrent inputs and cleanup across directories.
+concurrent inputs, batches larger than the cache and cleanup across
+directories. A cancelled resume must keep its ID reserved until Muse
+rejects the original command or confirms release. The tool tests also
+check that refreshing a schema preserves a native compaction checkpoint.
 
 For changes to the provider lifecycle, also run these checks locally:
 
@@ -166,16 +169,13 @@ this checkout. The release rule is:
 - **low or none:** record the result and proceed.
 
 **Accepted exception (2026-12-09, reviewed 2026-12-30, review again by
-2027-02-28):** the release script enforces this exception narrowly, through
-`scripts/audit-tar-exception.mjs` (self-tested on every release check). It
-waives only a single non-direct high in `tar@7.5.24` whose advisories are
-all among the 33 known IDs, where every `npm explain tar` ancestry path in
-the packed install runs `@jonathand34/opencode-plugin-muse` →
-`@opencode/plugin@2.6.7` → `@opencode/util@2.6.7` → … → `tar`, the explained
-locations exactly match the audit's `tar` nodes, and the UTC date is before
-2027-02-28. A critical or other high finding, a new advisory, a changed
-version or path, missing or malformed audit/explain evidence, or the review
-date blocks the release. A clean audit needs no waiver and passes.
+2027-02-28):** `scripts/audit-tar-exception.mjs` allows one high finding
+in the indirect dependency `tar@7.5.24`. Each advisory ID and severity
+must match the 33 reviewed records. Every path in `npm explain tar` must
+pass from this package through `@opencode/plugin@2.6.7` and then
+`@opencode/util@2.6.7`. The installed locations must match the audit.
+Any other high or critical finding blocks release. The exception expires
+at the start of 2027-02-28 UTC. A clean audit needs no exception.
 
 ### 1.6.0 packed-install review
 

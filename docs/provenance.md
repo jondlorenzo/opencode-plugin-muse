@@ -218,8 +218,15 @@ keeps a pending compaction checkpoint across retirement. `0b57da0`
 distinguishes discovery and inference hosts in diagnostics. `8470c96`
 keeps discovery open while the allowance check finishes or times out.
 
+`5c8296f` waits for Muse to confirm session release. `fc268ee` handles
+cancelled utility streams. `e4e71c4` limits startup and model switch
+waits and skips resume when logging is off. `98d8726` refreshes changed
+tools between turns. `29ceaf4` limits attachment caches and gives each
+process its own staged PDF names. `c503335` handles a host exit during
+release and cancellation while queued for the same chat.
+
 ```text
-b6b7e15effe729b364d4c36bdf5c32b52d9a0b886f82765de3f2433d2f62e9b8
+a172296a1304d8a069d3b616537eb336ae81cef688d5d5a1e64e8579a68e4e3d
 ```
 
 `bash scripts/repro.sh` checks the 1.6.0 hash. The release gate also
