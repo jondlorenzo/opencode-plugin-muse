@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import type { Plugin } from "@opencode/plugin";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readAllowanceNotice, resetAllowanceWarning } from "../src/allowance.js";
 import { MuseHost } from "../src/host.js";
 import { HEADERS } from "../src/language-model.js";
-import { MusePlugin } from "../src/plugin.js";
+import { MusePlugin } from "../src/index.js";
 import {
   ACTIVATION_REFUSAL_MIRROR_MS,
   claimActivation,
@@ -35,7 +36,8 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
     let request!: (event: object) => Promise<void>;
     const context = {
       location: { directory }, options: {},
-      storage: { get: async () => undefined },
+      storage: { get: async () => undefined, set: async () => {} },
+      event: { subscribe: async function* () {} },
       provider: { transform: async (fn: (editor: object) => void) => {
         if (fail) throw new Error("registration failed");
         fn({ add: ({ models }: { models: unknown[] }) => {
@@ -49,7 +51,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
         get: async () => { throw new Error("no session metadata"); },
       },
     };
-    const cleanup = await MusePlugin.setup(context as unknown as Parameters<typeof MusePlugin.setup>[0]);
+    const cleanup = await (MusePlugin satisfies Plugin.Plugin).setup(context);
     if (!cleanup) throw new Error("expected a disposer");
     cleanups.push(cleanup);
     return { request, cleanup };

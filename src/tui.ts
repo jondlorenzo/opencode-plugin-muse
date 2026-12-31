@@ -33,10 +33,10 @@ import {
   readContextToastNotice,
   type ContextToastNotice,
 } from "./context-notice.js";
-import { claimActivation } from "./shared.js";
+import { claimActivation, type Environment, PLUGIN_ID } from "./shared.js";
 
 /** The id the TUI half registers under. */
-export const TUI_PLUGIN_ID = "opencode-muse";
+export const TUI_PLUGIN_ID = PLUGIN_ID;
 
 /** How often the notice file is read while the TUI is open. */
 export const NOTICE_POLL_MS = 5_000;
@@ -61,7 +61,7 @@ export interface ToastSurface {
  */
 export function showAllowanceNotice(
   surface: ToastSurface,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
   nowMs: number = Date.now(),
 ): boolean {
   const notice: AllowanceNotice | null = readAllowanceNotice(env);
@@ -102,7 +102,7 @@ export function contextToastMessage(notice: ContextToastNotice): string {
  */
 export function showContextNotice(
   surface: ToastSurface,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): boolean {
   const notice: ContextToastNotice | null = readContextToastNotice(env);
   if (notice === null) return false;
@@ -130,7 +130,7 @@ let rememberedAllowance: AllowanceNotice | null = null;
 
 /** Read the pending notice into memory (before any toast clears the file). */
 export function captureAllowanceNotice(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): AllowanceNotice | null {
   const notice = readAllowanceNotice(env);
   if (notice !== null) rememberedAllowance = notice;
@@ -151,7 +151,7 @@ export function resetRememberedAllowance(): void {
  * The toasts remain the delivery for detail; this is only persistence.
  */
 export function footerStatusText(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
   nowMs: number = Date.now(),
 ): string {
   const tokens: string[] = [];
@@ -177,9 +177,9 @@ interface FooterSlotSurface {
   };
 }
 
-export const plugin: Plugin.Definition = {
+export const plugin = {
   id: TUI_PLUGIN_ID,
-  async setup(context) {
+  async setup(context: ToastSurface) {
     // Double-load guard, the TUI instance (see `claimActivation` in
     // shared.ts): a second load of this part must not poll twice, show
     // every notice twice, or claim the footer slot twice. The outcome is
@@ -237,6 +237,6 @@ export const plugin: Plugin.Definition = {
       claim.release();
     };
   },
-};
+} satisfies Plugin.Definition;
 
 export default plugin;

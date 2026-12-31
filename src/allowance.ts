@@ -17,6 +17,7 @@
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stateDirectory } from "./usage-ledger.js";
+import type { Environment } from "./shared.js";
 
 /** The fields this module reads, from `UsageReadResult.usage`. */
 export interface AllowanceUsage {
@@ -34,7 +35,7 @@ export const ALLOWANCE_WARN_PERCENT = 90;
 export const ALLOWANCE_NOTICE_MAX_AGE_MS = 5 * 60 * 1000;
 
 /** Read the threshold from the environment. `0` disables the warning. */
-export function allowanceWarnPercent(env: NodeJS.ProcessEnv = process.env): number {
+export function allowanceWarnPercent(env: Environment = process.env): number {
   const raw = env.MUSE_ALLOWANCE_WARN_PERCENT?.trim();
   if (raw === undefined || raw.length === 0) return ALLOWANCE_WARN_PERCENT;
   const value = Number(raw);
@@ -155,14 +156,14 @@ export function isExpiredNotice(
 }
 
 /** `$XDG_STATE_HOME/opencode-muse/allowance-notice.json`, beside the ledger. */
-export function allowanceNoticePath(env: NodeJS.ProcessEnv = process.env): string {
+export function allowanceNoticePath(env: Environment = process.env): string {
   return join(stateDirectory(env), "allowance-notice.json");
 }
 
 /** Write the notice. Best-effort: a read-only state directory is not an error. */
 export function writeAllowanceNotice(
   notice: AllowanceNotice,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): void {
   const path = allowanceNoticePath(env);
   try {
@@ -179,7 +180,7 @@ export function writeAllowanceNotice(
 
 /** The notice, or `null` when there is none or it cannot be read. */
 export function readAllowanceNotice(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): AllowanceNotice | null {
   let parsed: unknown;
   try {
@@ -206,7 +207,7 @@ export function readAllowanceNotice(
 }
 
 /** Remove the notice. Best-effort, like the write. */
-export function clearAllowanceNotice(env: NodeJS.ProcessEnv = process.env): void {
+export function clearAllowanceNotice(env: Environment = process.env): void {
   try {
     unlinkSync(allowanceNoticePath(env));
   } catch {
@@ -234,7 +235,7 @@ export function resetAllowanceWarning(): void {
  */
 export async function checkAllowance(
   source: { read(): Promise<unknown> },
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
   log: (message: string) => void = (message) => console.warn(message),
   nowMs: number = Date.now(),
 ): Promise<string | null> {

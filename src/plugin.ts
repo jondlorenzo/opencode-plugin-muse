@@ -52,7 +52,7 @@ import { probeMuseLogin } from "./login-status.js";
 import { MUSE_INTEGRATION_ID, registerMuseIntegration } from "./registration.js";
 import { bounded, DEFAULT_ACK_DEADLINE_MS } from "./session.js";
 import { MuseSessionRegistry, type SessionStore } from "./session-registry.js";
-import { claimLocation } from "./shared.js";
+import { claimLocation, PLUGIN_ID } from "./shared.js";
 import { appendLedgerRow } from "./usage-ledger.js";
 import { probeToolsetObservation, sessionsRoot } from "./toolset-record.js";
 import { packageVersion } from "./version.js";
@@ -73,7 +73,6 @@ function workspaceTrustHazards(root: string): string[] {
 const ADAPTER_VERSION = packageVersion();
 const CONTRACT_VERSION = "1";
 
-const PLUGIN_ID = "opencode-muse";
 const PROVIDER_NAME = "Muse Agent";
 const PROVIDER_PACKAGE = "aisdk:muse";
 /** Models.dev's canonical provider for the Muse models; also the GUI icon. */

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import type { Action, Level } from "./render-plan.js";
 import { stateDirectory } from "./usage-ledger.js";
+import type { Environment } from "./shared.js";
 
 /**
  * The out-of-band record of what the last full-seed render lost.
@@ -32,12 +33,12 @@ export interface ContextNotice {
 }
 
 /** `$XDG_STATE_HOME/opencode-muse/context-notice.json`, beside the ledger. */
-export function contextNoticePath(env: NodeJS.ProcessEnv = process.env): string {
+export function contextNoticePath(env: Environment = process.env): string {
   return join(stateDirectory(env), "context-notice.json");
 }
 
 /** `$XDG_STATE_HOME/opencode-muse/context-notice.toast.json`, beside the notice. */
-export function contextToastNoticePath(env: NodeJS.ProcessEnv = process.env): string {
+export function contextToastNoticePath(env: Environment = process.env): string {
   return join(stateDirectory(env), "context-notice.toast.json");
 }
 
@@ -63,7 +64,7 @@ export interface ContextToastNotice {
  */
 export function writeContextToastNotice(
   notice: ContextToastNotice,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): void {
   const path = contextToastNoticePath(env);
   try {
@@ -92,7 +93,7 @@ export function writeContextToastNotice(
  */
 export function writeContextNotice(
   notice: ContextNotice,
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): void {
   const path = contextNoticePath(env);
   try {
@@ -142,7 +143,7 @@ function readActions(value: unknown): Action[] | null {
 
 /** The notice, or `null` when there is none or it cannot be read. */
 export function readContextNotice(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): ContextNotice | null {
   let parsed: unknown;
   try {
@@ -190,7 +191,7 @@ export function readContextNotice(
  * never stop the TUI from polling or the next turn from running.
  */
 export function readContextToastNotice(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Environment = process.env,
 ): ContextToastNotice | null {
   let parsed: unknown;
   try {
@@ -217,7 +218,7 @@ export function readContextToastNotice(
  * Remove only the pending toast. The persistent `context-notice.json` is the
  * record and must outlive the toast; this function never touches it.
  */
-export function clearContextToastNotice(env: NodeJS.ProcessEnv = process.env): void {
+export function clearContextToastNotice(env: Environment = process.env): void {
   try {
     unlinkSync(contextToastNoticePath(env));
   } catch {
