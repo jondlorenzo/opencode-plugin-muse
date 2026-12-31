@@ -34,15 +34,17 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
   const cleanups: Array<() => void | Promise<void>> = [];
   const load = async (directory: string, fail = false) => {
     let request!: (event: object) => Promise<void>;
+    let settings: object | undefined;
     const context = {
       location: { directory }, options: {},
       storage: { get: async () => undefined, set: async () => {} },
       event: { subscribe: async function* () {} },
       provider: { transform: async (fn: (editor: object) => void) => {
         if (fail) throw new Error("registration failed");
-        fn({ add: ({ models }: { models: unknown[] }) => {
+        fn({ add: ({ info, models }: { info: { settings: object }; models: unknown[] }) => {
           expect(models.length).toBe(directory === noLog || directory === broken ? 0 : 1);
           registered.push(directory);
+          settings = info.settings;
         } });
       } },
       aisdk: { hook: async () => {} },
@@ -54,7 +56,7 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
     const cleanup = await (MusePlugin satisfies Plugin.Plugin).setup(context);
     if (!cleanup) throw new Error("expected a disposer");
     cleanups.push(cleanup);
-    return { request, cleanup };
+    return { request, cleanup, settings };
   };
   try {
     process.env.MUSE_BIN = join(root, "no-cli");
@@ -99,9 +101,11 @@ test("server setup: two Locations, duplicate entry, fallback directories, reload
       expect(headers[HEADERS.directory]).toBe(b);
     }
     await first.cleanup();
-    await load(a);
+    const replacement = await load(a);
     await load(b);
     expect(registered).toEqual([a, b, a]);
+    // OpenCode caches both the SDK and its models by provider settings across plugin updates.
+    expect(replacement.settings).not.toEqual(first.settings);
     await expect(load(join(root, "failure"), true)).rejects.toThrow("registration failed");
     await expect(load(join(root, "failure"))).rejects.toThrow("registration failed");
     expect(disposed.length).toBe(4);
