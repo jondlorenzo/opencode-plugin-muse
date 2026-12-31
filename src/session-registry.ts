@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { LanguageModelV3Prompt, LanguageModelV3StreamPart, LanguageModelV3Usage } from "@ai-sdk/provider";
 import type { HarnessEvent, HarnessFailure, HarnessToolBridge, HarnessToolResult } from "./contract/index.js";
 import type { LanguageAdapter, LanguageSession } from "./language.js";
@@ -1756,7 +1757,7 @@ export class MuseSessionRegistry {
             },
           ];
     const session = await this.adapter.openSession({
-      sessionId: `oneoff_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+      sessionId: `oneoff_${randomUUID()}`,
       cwd,
       signal,
       ...(model === undefined ? {} : { model }),

@@ -240,6 +240,13 @@ the provider and model records. The 224-file provider build has this hash:
 d8f408ad0d90be49e017addb613f7250ef606a481de35dd5fb58ac803c1cbd91
 ```
 
+After 1.7.0, `5fc3bc7` switched one-off session IDs to `randomUUID()`.
+The 224-file provider build now hashes to:
+
+```text
+d14e01c4eafb00bb666be1e7f806ba715917cdcd9b873a9e3defa14ee87eb6f1
+```
+
 `bash scripts/repro.sh` checks this hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.
