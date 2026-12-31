@@ -79,7 +79,35 @@ type AudioPart = {
   readonly data?: unknown;
 };
 
+// One notice can approach the 1 MiB stdout cap. Limit both count and text.
+export const MAX_CACHED_AUDIO_NOTICES = 32;
+export const MAX_CACHED_AUDIO_CHARS = 4 * 1024 * 1024;
+
+/** Request-local outcomes of one prewarm batch, keyed like the cache. */
+type AudioNoticeSnapshot = ReadonlyMap<string, string>;
+
 const noticesByHash = new Map<string, string>();
+let cachedAudioChars = 0;
+
+function admitAudioNotice(key: string, notice: string): void {
+  const old = noticesByHash.get(key);
+  if (old !== undefined) {
+    noticesByHash.delete(key);
+    cachedAudioChars -= old.length;
+  }
+  if (notice.length > MAX_CACHED_AUDIO_CHARS) return; // the snapshot still carries it
+  noticesByHash.set(key, notice);
+  cachedAudioChars += notice.length;
+  while (
+    noticesByHash.size > MAX_CACHED_AUDIO_NOTICES ||
+    cachedAudioChars > MAX_CACHED_AUDIO_CHARS
+  ) {
+    const oldest = noticesByHash.keys().next().value;
+    if (oldest === undefined) break;
+    cachedAudioChars -= noticesByHash.get(oldest)!.length;
+    noticesByHash.delete(oldest);
+  }
+}
 
 function audioBytes(part: AudioPart, maxBytes: number): Uint8Array | undefined {
   if (typeof part.mediaType !== "string" || !(part.mediaType in EXTENSIONS)) return undefined;
@@ -125,10 +153,16 @@ export function audioTranscriptionOffNotice(part: AudioPart): string | undefined
  * transcription opted out and nothing cached, the opt-in notice stands
  * instead, so the model can tell the user how to turn it on.
  */
-export function cachedAudioNotice(part: AudioPart): string | undefined {
+export function cachedAudioNotice(
+  part: AudioPart,
+  snapshot?: AudioNoticeSnapshot,
+): string | undefined {
   const bytes = audioBytes(part, MAX_AUDIO_BYTES);
   if (bytes === undefined) return undefined;
-  const cached = noticesByHash.get(noticeKey(part, bytes));
+  const key = noticeKey(part, bytes);
+  const snapped = snapshot?.get(key);
+  if (snapped !== undefined) return snapped;
+  const cached = noticesByHash.get(key);
   if (cached !== undefined) return cached;
   return audioTranscriptionEnabled() ? undefined : audioTranscriptionOffNotice(part);
 }
@@ -192,11 +226,9 @@ function runTranscriber(
   });
 }
 
-async function transcribe(part: AudioPart, opts: AudioTranscriptionOptions): Promise<TranscriptionOutcome | undefined> {
-  const maxBytes = opts.maxBytes ?? MAX_AUDIO_BYTES;
-  const bytes = audioBytes(part, maxBytes);
-  if (bytes === undefined) return undefined;
-  const hash = noticeKey(part, bytes);
+async function transcribe(
+  part: AudioPart, bytes: Uint8Array, hash: string, opts: AudioTranscriptionOptions,
+): Promise<TranscriptionOutcome> {
   const cached = noticesByHash.get(hash);
   if (cached !== undefined) return { notice: cached, cacheable: true };
   // First-use consent gate: without the opt-in no subprocess runs at all.
@@ -276,29 +308,39 @@ async function transcribe(part: AudioPart, opts: AudioTranscriptionOptions): Pro
   }
 }
 
-/**
- * Transcribe one audio part and return the turn-text notice carrying its
- * transcript, or `undefined` when the part is not transcribable audio (the
- * omission stub then stands). Every outcome but an abort is cached by
- * content hash, so every render of the same audio reads the same text.
- */
 export async function transcribeAudioAttachment(
   part: AudioPart,
   opts: AudioTranscriptionOptions = {},
 ): Promise<string | undefined> {
-  const outcome = await transcribe(part, opts);
-  if (outcome === undefined) return undefined;
-  if (outcome.cacheable) {
-    const bytes = audioBytes(part, opts.maxBytes ?? MAX_AUDIO_BYTES);
-    if (bytes !== undefined) noticesByHash.set(noticeKey(part, bytes), outcome.notice);
-  }
-  return outcome.notice;
+  const snapshot = await prewarmAudioAttachments([part], opts);
+  return snapshot.values().next().value;
 }
 
-/** Transcribe every audio part in `parts` (deduplicated by the cache). */
+/**
+ * Transcribe every audio part in `parts` (deduplicated by the cache) and
+ * return the request-local snapshot of outcomes. Cache admissions are
+ * deferred until the batch finishes, then applied in part order, so
+ * concurrent completion order cannot decide which near-cap entries survive;
+ * the snapshot holds every outcome regardless of admission.
+ */
 export async function prewarmAudioAttachments(
   parts: ReadonlyArray<AudioPart>,
   opts: AudioTranscriptionOptions = {},
-): Promise<void> {
-  await Promise.all(parts.map((part) => transcribeAudioAttachment(part, opts)));
+): Promise<AudioNoticeSnapshot> {
+  const pending = new Map<string, Promise<TranscriptionOutcome>>();
+  for (const part of parts) {
+    const bytes = audioBytes(part, opts.maxBytes ?? MAX_AUDIO_BYTES);
+    if (bytes === undefined) continue;
+    const key = noticeKey(part, bytes);
+    if (!pending.has(key)) pending.set(key, transcribe(part, bytes, key, opts));
+  }
+  const snapshot = new Map<string, string>();
+  const outcomes = await Promise.all(pending.values());
+  let i = 0;
+  for (const key of pending.keys()) {
+    const { notice, cacheable } = outcomes[i++];
+    snapshot.set(key, notice);
+    if (cacheable) admitAudioNotice(key, notice);
+  }
+  return snapshot;
 }

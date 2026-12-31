@@ -437,18 +437,23 @@ export class MuseLanguageModel implements LanguageModelV3 {
         else if (part.mediaType === "application/pdf") pdfParts.push(part);
       }
     }
-    if (audioParts.length > 0) {
-      await prewarmAudioAttachments(audioParts, { signal: options.abortSignal });
-    }
+    // Both prewarms return a request-local snapshot of this request's
+    // outcomes; renders below read the snapshot first, so a bounded-cache
+    // eviction mid-request can never change this request's turn text.
+    const audioSnapshot =
+      audioParts.length > 0
+        ? await prewarmAudioAttachments(audioParts, { signal: options.abortSignal })
+        : undefined;
     // PDF extraction is the same shape: async spawn, synchronous renders read
-    // the cache; a miss keeps the staged-path pointer.
-    if (pdfParts.length > 0) {
-      await prewarmPdfAttachments(pdfParts, { signal: options.abortSignal, workspace: directory });
-    }
+    // the snapshot; a miss keeps the staged-path pointer.
+    const pdfSnapshot =
+      pdfParts.length > 0
+        ? await prewarmPdfAttachments(pdfParts, { signal: options.abortSignal, workspace: directory })
+        : undefined;
     // One staging hook for every render: PDFs stage to disk, audio reads its
     // prewarmed transcript, anything else falls through to the omission stub.
     const stageFile = (part: LanguageModelV3FilePart): string | undefined =>
-      stagePdfAttachment(part, directory) ?? cachedAudioNotice(part);
+      stagePdfAttachment(part, directory, pdfSnapshot) ?? cachedAudioNotice(part, audioSnapshot);
 
     // A mid-session native rewrite is only safe to heal at a new user turn: a
     // tool-loop continuation may finish on Muse's summary, but the next user

@@ -6,6 +6,8 @@ import type { LanguageModelV3Prompt } from "@ai-sdk/provider";
 import { allVideos, pendingUserTurns } from "../src/prompt.js";
 import { uploadVideoAttachment } from "../src/session.js";
 import {
+  MAX_CACHED_AUDIO_CHARS,
+  MAX_CACHED_AUDIO_NOTICES,
   cachedAudioNotice,
   prewarmAudioAttachments,
   transcribeAudioAttachment,
@@ -154,6 +156,53 @@ describe("audio transcript cache", () => {
     // The direct entry point reads the same cache the render path reads.
     const notice = await transcribeAudioAttachment(part, { command: script, enabled: true });
     expect(notice).toContain("Transcript: hello from the audio");
+  });
+
+  test.skipIf(process.platform === "win32")("an over-capacity batch still renders every part from its snapshot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-over-"));
+    try {
+      const script = join(dir, "fake-muse");
+      await writeFile(script, '#!/bin/sh\ncat "$3"\n', { mode: 0o755 });
+      const count = MAX_CACHED_AUDIO_NOTICES + 1;
+      const parts = Array.from({ length: count }, (_, i) => ({
+        mediaType: "audio/wav",
+        filename: `over-${i}.wav`,
+        data: Buffer.from(`overcapacity-${i}-end`).toString("base64"),
+      }));
+      const snapshot = await prewarmAudioAttachments(parts, { command: script, enabled: true });
+      expect(snapshot.size).toBe(count);
+      for (let i = 0; i < count; i++) {
+        expect(cachedAudioNotice(parts[i]!, snapshot)).toContain(`overcapacity-${i}-end`);
+      }
+      // The shared cache kept only the newest cap entries: first evicted, last retained.
+      expect(cachedAudioNotice(parts[0]!) ?? "").not.toContain("overcapacity-0-end");
+      expect(cachedAudioNotice(parts[count - 1]!)).toContain(`overcapacity-${count - 1}-end`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("the aggregate character budget evicts even under the count cap", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "opencode-muse-audio-chars-"));
+    try {
+      const script = join(dir, "fake-muse");
+      await writeFile(script, "#!/bin/sh\nhead -c 900000 /dev/zero | tr '\\0' 'b'\n", { mode: 0o755 });
+      expect(5 * 900_000).toBeGreaterThan(MAX_CACHED_AUDIO_CHARS);
+      const parts = Array.from({ length: 5 }, (_, i) => ({
+        mediaType: "audio/wav",
+        filename: `chars-${i}.wav`,
+        data: Buffer.from(`char-budget-${i}`).toString("base64"),
+      }));
+      const snapshot = await prewarmAudioAttachments(parts, { command: script, enabled: true });
+      expect(snapshot.size).toBe(parts.length);
+      for (const part of parts) {
+        expect(cachedAudioNotice(part, snapshot)!.length).toBeGreaterThan(900_000);
+      }
+      expect((cachedAudioNotice(parts[0]!) ?? "").length).toBeLessThan(900_000);
+      expect(cachedAudioNotice(parts[parts.length - 1]!)!.length).toBeGreaterThan(900_000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("non-audio parts never enter the cache", () => {

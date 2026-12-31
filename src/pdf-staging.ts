@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { decodeBase64Data, formatBytes } from "./attachments.js";
@@ -10,7 +10,7 @@ import { decodeBase64Data, formatBytes } from "./attachments.js";
  * Muse's turn parts carry no document type and OpenCode's `read` on a PDF
  * returns only a path, so the bytes cannot travel to Muse. What can travel
  * is a pointer: the plugin writes the bytes under a generated name in
- * `<workspace>/.opencode-muse-uploads/` (content-hash named, read-only) and
+ * `<workspace>/.opencode-muse-uploads/` (owner-and-content-hash named, read-only) and
  * the turn text tells the model where they are. The model then reads the
  * file with OpenCode's own tools, under OpenCode's own permissions — gate A
  * holds, and gate C holds because no credential is involved. Containment
@@ -40,6 +40,8 @@ export const MAX_STAGED_PDF_BYTES = 64 * 1024 * 1024;
 export const PDF_STAGING_DIR = ".opencode-muse-uploads";
 
 const stagedPaths = new Set<string>();
+// Different processes staging identical bytes must never share a path.
+const stagingOwner = randomUUID();
 
 /** Decoded bytes of a file part, when the data is inline bytes or base64. */
 export function pdfPartBytes(data: unknown): Uint8Array | undefined {
@@ -58,9 +60,9 @@ function hashOf(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/** Write `bytes` under their content-hash name; the staged path, or undefined. */
+/** Write `bytes` under their owner-and-content-hash name; the staged path, or undefined. */
 function stagePdfBytes(bytes: Uint8Array, workspace: string): string | undefined {
-  const name = `${hashOf(bytes).slice(0, 32)}.pdf`;
+  const name = `${stagingOwner}-${hashOf(bytes).slice(0, 32)}.pdf`;
   const dir = resolve(workspace, PDF_STAGING_DIR);
   const path = join(dir, name);
   try {
@@ -79,6 +81,7 @@ function stagePdfBytes(bytes: Uint8Array, workspace: string): string | undefined
 export function stagePdfAttachment(
   part: { readonly mediaType?: unknown; readonly filename?: unknown; readonly data?: unknown },
   workspace: string = process.cwd(),
+  snapshot?: PdfExtractionSnapshot,
 ): string | undefined {
   if (part.mediaType !== "application/pdf") return undefined;
   const bytes = pdfPartBytes(part.data);
@@ -92,8 +95,12 @@ export function stagePdfAttachment(
       ? part.filename.replace(/["\r\n\t]/g, " ").slice(0, 120)
       : "";
   const label = filename.length > 0 ? ` "${filename}"` : "";
-  const extracted = extractionNotices.get(hashOf(bytes));
-  if (extracted !== undefined) {
+  const hash = hashOf(bytes);
+  // A request snapshot wins over the shared cache: it holds this request's
+  // exact outcome even when the bounded cache has since evicted the entry.
+  // A null record is a negative attempt: the staged pointer stands.
+  const extracted = snapshot?.has(hash) ? snapshot.get(hash) : extractions.get(hash);
+  if (extracted != null) {
     return (
       `[PDF attached${label} (application/pdf, ${formatBytes(bytes.length)}) staged at ${path}. ` +
       `Text extracted plugin-side with pdftotext follows; the file at that path remains available ` +
@@ -121,9 +128,28 @@ interface ExtractionNotice {
   readonly truncated: boolean;
 }
 
-const extractionNotices = new Map<string, ExtractionNotice>();
-/** Hashes already attempted with no text: do not respawn per step. */
-const extractionAttempted = new Set<string>();
+/** Request-local extraction outcomes of one prewarm batch, keyed by hash. */
+type PdfExtractionSnapshot = ReadonlyMap<string, ExtractionNotice | null>;
+
+/** Most extraction records (positive or negative) the shared cache retains. */
+export const MAX_CACHED_PDF_EXTRACTIONS = 32;
+
+/**
+ * One bounded map replaces the old notices map plus attempted set: a record
+ * is the extracted text, or null for a failed/empty attempt (negative
+ * entry: do not respawn per step). Admissions from a prewarm batch are
+ * deferred until the batch finishes and then applied in part order, while
+ * the returned snapshot carries every outcome of that request.
+ */
+const extractions = new Map<string, ExtractionNotice | null>();
+
+function admitExtraction(hash: string, record: ExtractionNotice | null): void {
+  extractions.delete(hash);
+  extractions.set(hash, record);
+  while (extractions.size > MAX_CACHED_PDF_EXTRACTIONS) {
+    extractions.delete(extractions.keys().next().value!);
+  }
+}
 
 export interface PdfExtractionOptions {
   /** The extractor binary; the `command` seam tests drive with a fake. */
@@ -193,14 +219,22 @@ function runExtractor(
 export async function prewarmPdfAttachments(
   parts: readonly { readonly mediaType?: unknown; readonly data?: unknown }[],
   opts: PdfExtractionOptions = {},
-): Promise<void> {
+): Promise<PdfExtractionSnapshot> {
   const workspace = opts.workspace ?? process.cwd();
+  const snapshot = new Map<string, ExtractionNotice | null>();
+  const pending: Array<readonly [string, ExtractionNotice | null]> = [];
   for (const part of parts) {
     if (part.mediaType !== "application/pdf") continue;
     const bytes = pdfPartBytes(part.data);
     if (bytes === undefined || bytes.length > MAX_STAGED_PDF_BYTES || !hasPdfMagic(bytes)) continue;
     const hash = hashOf(bytes);
-    if (extractionNotices.has(hash) || extractionAttempted.has(hash)) continue;
+    if (snapshot.has(hash)) continue;
+    if (extractions.has(hash)) {
+      const cached = extractions.get(hash) ?? null;
+      snapshot.set(hash, cached);
+      pending.push([hash, cached]); // a hit promotes in batch order, like a miss
+      continue;
+    }
     const path = stagePdfBytes(bytes, workspace);
     if (path === undefined) continue;
     const result = await runExtractor(
@@ -209,17 +243,25 @@ export async function prewarmPdfAttachments(
       opts.timeoutMs ?? PDF_TEXT_TIMEOUT_MS,
       opts.signal,
     );
-    if (result.aborted) continue; // the user may retry; leave no attempt behind
-    extractionAttempted.add(hash);
-    if (result.spawnFailed || result.timedOut || result.code !== 0) continue;
-    const text = result.stdout.replace(/\f/g, "\n").trim();
-    if (text.length === 0) continue; // scanned or blank: the staged pointer stands
-    const truncated = text.length > MAX_EXTRACTED_PDF_CHARS;
-    extractionNotices.set(hash, {
-      text: truncated ? text.slice(0, MAX_EXTRACTED_PDF_CHARS) : text,
-      truncated,
-    });
+    if (result.aborted) {
+      snapshot.set(hash, null); // this request only; never admitted, so a retry re-extracts
+      continue;
+    }
+    let record: ExtractionNotice | null = null;
+    if (!(result.spawnFailed || result.timedOut || result.code !== 0)) {
+      const text = result.stdout.replace(/\f/g, "\n").trim();
+      if (text.length > 0) {
+        const truncated = text.length > MAX_EXTRACTED_PDF_CHARS;
+        record = { text: truncated ? text.slice(0, MAX_EXTRACTED_PDF_CHARS) : text, truncated };
+      }
+    }
+    // No text (missing/failing extractor, scanned or blank page): a null
+    // record negative-caches the attempt and the staged pointer stands.
+    snapshot.set(hash, record);
+    pending.push([hash, record]);
   }
+  for (const [hash, record] of pending) admitExtraction(hash, record);
+  return snapshot;
 }
 
 /** Only delete files created here, and only for the Location being disposed. */
