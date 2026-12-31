@@ -3,6 +3,11 @@
 Keep your main [OpenCode](https://opencode.ai) model and let Muse Ember
 handle code searches through the Explore subagent.
 
+I use Ember to find where I set a timeout and my frontier model to decide
+whether that timeout makes sense. Ember's the cheapest mid-tier model
+I've found that I trust with those searches. I rarely hit my Muse Code limit, so I
+can save more of my main model's allowance for reasoning through changes.
+
 Muse Bridge adds a `muse` provider to OpenCode v2 through your signed-in
 Muse CLI. No API key required. OpenCode checks permissions, runs the tools
 and keeps your chat history.
