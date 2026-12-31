@@ -1715,6 +1715,7 @@ export class MuseSessionRegistry {
     const session = await this.adapter.openSession({
       sessionId: `oneoff_${Date.now()}_${Math.random().toString(36).slice(2)}`,
       cwd,
+      signal,
       ...(model === undefined ? {} : { model }),
       ...(developerPrompt === undefined ? {} : { developerPrompt }),
       toolBridge: {

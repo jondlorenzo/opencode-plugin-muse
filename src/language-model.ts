@@ -979,30 +979,24 @@ export class MuseLanguageModel implements LanguageModelV3 {
         text: `[omitted: ${shown} attachment${skipped === 1 ? "" : "s"} not included in this request.]`,
       });
     }
-    void kind;
-
+    // Both signals stop work. Only reader cancellation closes the stream
+    // itself, so caller aborts still receive the terminal error.
+    const reader = new AbortController();
+    const signal = options.abortSignal ? AbortSignal.any([reader.signal, options.abortSignal]) : reader.signal;
     let controller!: ReadableStreamDefaultController<LanguageModelV3StreamPart>;
-    let resolveController!: () => void;
-    const ready = new Promise<void>((resolve) => {
-      resolveController = resolve;
-    });
-
     const stream = new ReadableStream<LanguageModelV3StreamPart>({
       start: (value) => {
         controller = value;
         value.enqueue({ type: "stream-start", warnings: [] });
-        resolveController();
+        value.enqueue({ type: "text-start", id: "utility-0" });
       },
-      cancel: () => {
-        options.abortSignal?.throwIfAborted();
-      },
+      cancel: reason => reader.abort(reason),
     });
 
     void (async () => {
-      await ready;
-      controller.enqueue({ type: "text-start", id: "utility-0" });
       try {
-        const result = await this.registry.runOnce(directory, content, options.abortSignal, tools, this.modelId);
+        const result = await this.registry.runOnce(directory, content, signal, tools, this.modelId);
+        if (reader.signal.aborted) return;
         void appendUsage({
           ts: new Date().toISOString(),
           sessionID: (options.headers?.[HEADERS.session] as string | undefined) ?? "utility",
@@ -1025,14 +1019,16 @@ export class MuseLanguageModel implements LanguageModelV3 {
           usage: toAIUsage(result.usage),
         });
       } catch (error) {
-        controller.enqueue({ type: "error", error });
-        controller.enqueue({
-          type: "finish",
-          finishReason: { unified: "error", raw: "error" },
-          usage: toAIUsage({}),
-        });
+        if (!reader.signal.aborted) {
+          controller.enqueue({ type: "error", error });
+          controller.enqueue({
+            type: "finish",
+            finishReason: { unified: "error", raw: "error" },
+            usage: toAIUsage({}),
+          });
+        }
       } finally {
-        controller.close();
+        if (!reader.signal.aborted) controller.close();
       }
     })();
 

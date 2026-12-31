@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
 import { HEADERS, MuseLanguageModel } from "../src/language-model.js";
-import type { MuseSessionRegistry } from "../src/session-registry.js";
+import { MuseSessionRegistry } from "../src/session-registry.js";
+import type { LanguageAdapter } from "../src/language.js";
 
 /**
  * U7: a utility request (compaction/title/generate) copies text only. Media in
@@ -74,6 +75,45 @@ async function utility(prompt: unknown[]): Promise<TextContent> {
   if (call === undefined) throw new Error("runOnce was not called");
   return call;
 }
+
+describe("utility cancellation", () => {
+  test.each(["reader", "caller", "both", "rejection"])("%s during open cannot start a late turn", async mode => {
+    const entered = Promise.withResolvers<AbortSignal>();
+    const finish = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    let starts = 0, closes = 0;
+    const registry = new MuseSessionRegistry({
+      openSession: async ({ signal }: { signal: AbortSignal }) => {
+        entered.resolve(signal);
+        await finish.promise;
+        return {
+          startTurn: async () => { starts++; },
+          close: async () => { closes++; closed.resolve(); },
+        };
+      },
+    } as unknown as LanguageAdapter);
+    const ctrl = new AbortController();
+    const model = new MuseLanguageModel("muse-spark-1.3", {}, registry);
+    const { stream } = await model.doStream({
+      prompt: [{ role: "user", content: [{ type: "text", text: "test" }] }],
+      headers: { [HEADERS.kind]: "generate" }, abortSignal: ctrl.signal,
+    });
+    const signal = await entered.promise;
+    if (mode === "caller" || mode === "both") ctrl.abort();
+    if (mode !== "caller") await stream.cancel();
+    expect(signal.aborted).toBe(true);
+    if (mode === "rejection") finish.reject(new Error("late rejection"));
+    else finish.resolve();
+    if (mode === "caller") {
+      const parts = await Array.fromAsync(stream);
+      expect(parts.map(p => p.type)).toEqual(["stream-start", "text-start", "error", "finish"]);
+    }
+    if (mode !== "rejection") await closed.promise;
+    await registry.shutdown();
+    expect(starts).toBe(0);
+    expect(closes).toBe(mode === "rejection" ? 0 : 1);
+  });
+});
 
 describe("utility request media disclosure", () => {
   test("text-only content is copied byte for byte with no notice", async () => {
