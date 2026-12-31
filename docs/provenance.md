@@ -225,9 +225,11 @@ tools between turns. `29ceaf4` limits attachment caches and gives each
 process its own staged PDF names. `c503335` handles a host exit during
 release and cancellation while queued for the same chat. `fd892f9`
 corrects the omitted character count for whitespace-only tool results.
+`78f787d` updates the planner comment and checks the count against the
+marker shown in the transcript.
 
 ```text
-e1cebfe7c64db2856944ef5d32b5c0cb03e2212908150ac448753a9835fb3743
+3946422e76878d3c880209024098ce24c5dd5cd86d1e623e88491fdb2ff17ad8
 ```
 
 `bash scripts/repro.sh` checks the 1.6.0 hash. The release gate also
