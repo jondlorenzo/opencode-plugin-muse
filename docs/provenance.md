@@ -232,7 +232,7 @@ marker shown in the transcript.
 3946422e76878d3c880209024098ce24c5dd5cd86d1e623e88491fdb2ff17ad8
 ```
 
-In 1.7.0, `82fa717` loads the server module at setup so OpenCode
+In the staged 1.7.0 build, `82fa717` loads the server module at setup so OpenCode
 supplies the plugin SDK. The SDK still defines the plugin and constructs
 the provider and model records. The 224-file provider build has this hash:
 
@@ -240,7 +240,7 @@ the provider and model records. The 224-file provider build has this hash:
 d8f408ad0d90be49e017addb613f7250ef606a481de35dd5fb58ac803c1cbd91
 ```
 
-After 1.7.0, `5fc3bc7` switched one-off session IDs to `randomUUID()`.
+In 1.7.1, `5fc3bc7` switched one-off session IDs to `randomUUID()`.
 The 224-file provider build now hashes to:
 
 ```text

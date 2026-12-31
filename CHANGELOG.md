@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.7.0
+## 1.7.1
 
 - Muse Bridge now uses the plugin SDK that OpenCode supplies at startup.
   A clean npm install on Linux dropped from 230 packages to 11. Existing
@@ -8,6 +8,8 @@
 - If you call the server plugin's `setup()` yourself outside OpenCode,
   provide `@opencode/plugin@^2.4.4`. You can still import both entry points
   and run the doctor without installing the SDK.
+- One-off requests, such as titles and summaries, now use a random UUID
+  for each session ID.
 
 ## 1.6.0
 
