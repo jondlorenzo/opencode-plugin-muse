@@ -1,20 +1,29 @@
 # Muse Bridge: use your Muse Code subscription in OpenCode
 
-Run Muse Ember in [OpenCode](https://opencode.ai) through your signed-in
-Muse CLI. This unofficial OpenCode v2 plugin adds a `muse` provider. Muse
-runs each turn and streams tool calls; OpenCode executes them under its
-permissions and keeps the history. You don't need an API key.
-Neither Meta nor OpenCode endorses this plugin.
+Keep your main [OpenCode](https://opencode.ai) model and let Muse Ember
+handle code searches through the Explore subagent.
+
+Muse Bridge adds a `muse` provider to OpenCode v2 through your signed-in
+Muse CLI. No API key required. OpenCode checks permissions, runs the tools
+and keeps your chat history.
 
 [![npm version](https://img.shields.io/npm/v/@jonathand34/opencode-plugin-muse?label=npm)](https://www.npmjs.com/package/@jonathand34/opencode-plugin-muse)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/LICENSE)
 ![supported versions](https://img.shields.io/badge/supported-opencode%202.x%20%C2%B7%20muse%201.x-lightgrey)
 
+[Install](#install-and-run-muse-ember) ·
+[Set up Explore](#keep-your-main-model-and-use-muse-ember-for-subagents) ·
+[Compare six integrations](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/comparison.md) ·
+[Tested versions](https://github.com/jondlorenzo/opencode-plugin-muse/blob/main/docs/compatibility.md#tested-versions) ·
+[Permissions](#safety) · [Troubleshooting](#troubleshooting)
+
+![Animated replay: Flint delegates an HTTP timeout search to Explore. Muse Ember finds timeoutMs: 7500 on line 2 of src/http.ts.](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-explore.gif)
+
 ## Install and run Muse Ember
 
 You need OpenCode 2.x (2.4.4+), Muse Code CLI 1.x (1.4.14+), and a subscription
 with model access. Check [Meta's subscription terms](https://dev.meta.ai/help/subscriptions/what-is-a-muse-code-subscription)
-for your account.
+for your account. Neither Meta nor OpenCode endorses this unofficial plugin.
 
 ```bash
 muse login
@@ -27,34 +36,38 @@ at startup and every 24 hours. To pin a release, replace `@latest` with
 `@1.6.0`. If you already have a plugin entry in `opencode.jsonc`, edit
 it in place.
 
-If `opencode models` lists `muse/muse-ember-1.1`, try:
+Once `opencode models` lists `muse/muse-ember-1.1`, you can
+[set up Explore](#keep-your-main-model-and-use-muse-ember-for-subagents)
+or try Ember as your main model:
 
 ```bash
 opencode run -m muse/muse-ember-1.1 "hello"
 ```
 
-![OpenCode selects Muse Ember, reads notes.md, runs ./count.sh and reports seven lines](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif)
+[Watch Ember read a file and run a script](https://raw.githubusercontent.com/jondlorenzo/opencode-plugin-muse/main/media/muse-bridge-demo.gif).
 
 ## Keep your main model and use Muse Ember for subagents
 
-Merge these settings into `opencode.jsonc`. If you ran `plugin add` above,
-you only need the `agents` entries. Leave your main `model` unchanged.
+After `plugin add`, merge this `explore` entry into `agents` in
+`opencode.jsonc`. Leave the top-level `model` unchanged.
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@jonathand34/opencode-plugin-muse@latest"],
   "agents": {
-    "general": { "model": "muse/muse-ember-1.1#max" },
     "explore": { "model": "muse/muse-ember-1.1#max" }
   }
 }
 ```
 
-Ask `@explore` to find your project's entry point. New `explore` and
-`general` tasks default to Ember Max under **Muse Agent**. Other
-[subagents](https://opencode.ai/docs/agents) keep their own settings
-or inherit the parent model.
+Try this in a project with an HTTP client:
+
+> Use the Explore subagent to find the HTTP timeout. Give me the file, line and value.
+
+New Explore tasks use Ember Max under **Muse Agent**. To use Ember for
+`general` tasks too, give `general` the same `model` setting. Other
+[subagents](https://opencode.ai/docs/agents) keep their own settings or
+inherit the parent model.
 
 ## Choosing a Muse integration
 
@@ -317,3 +330,6 @@ for the original code and subsequent development, and `LICENSE` for the MIT term
 One maintainer provides best-effort support. The local usage ledger
 (`$XDG_STATE_HOME/opencode-muse/usage-*.jsonl`, mode 0600 on POSIX)
 excludes prompt text, tool output and file contents. The plugin sends no telemetry.
+
+If Muse Bridge saved you time, [star the repo on GitHub](https://github.com/jondlorenzo/opencode-plugin-muse)
+to help other OpenCode users find it.
