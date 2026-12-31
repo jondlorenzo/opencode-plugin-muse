@@ -223,10 +223,11 @@ cancelled utility streams. `e4e71c4` limits startup and model switch
 waits and skips resume when logging is off. `98d8726` refreshes changed
 tools between turns. `29ceaf4` limits attachment caches and gives each
 process its own staged PDF names. `c503335` handles a host exit during
-release and cancellation while queued for the same chat.
+release and cancellation while queued for the same chat. `fd892f9`
+corrects the omitted character count for whitespace-only tool results.
 
 ```text
-a172296a1304d8a069d3b616537eb336ae81cef688d5d5a1e64e8579a68e4e3d
+e1cebfe7c64db2856944ef5d32b5c0cb03e2212908150ac448753a9835fb3743
 ```
 
 `bash scripts/repro.sh` checks the 1.6.0 hash. The release gate also

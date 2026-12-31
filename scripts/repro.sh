@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Location and host lifecycle. Earlier hashes: docs/provenance.md.
-EXPECTED=a172296a1304d8a069d3b616537eb336ae81cef688d5d5a1e64e8579a68e4e3d
+EXPECTED=e1cebfe7c64db2856944ef5d32b5c0cb03e2212908150ac448753a9835fb3743
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 
