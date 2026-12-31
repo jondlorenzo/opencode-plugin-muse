@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.2
+
+- Updating Muse Bridge in a running OpenCode server could leave Ember
+  subagents failing with `Muse Location disposed`. New requests now use
+  the replacement plugin’s session registry.
+
 ## 1.7.1
 
 - Muse Bridge now uses the plugin SDK that OpenCode supplies at startup.

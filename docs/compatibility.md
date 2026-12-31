@@ -15,6 +15,19 @@ the native-history default are not promised.
 
 ## Tested versions
 
+### 1.7.2: plugin updates in a running server
+
+OpenCode 2.7.0 could reuse an Ember model after the plugin that created it
+had closed. Replacing 1.7.1 with another copy of the same build reproduced
+the failure. With 1.7.2, each activation gets a distinct provider setting
+that stays constant for the life of its registry. A live Ember request
+succeeded before and after swapping in the fix on one server.
+
+OpenCode can retain the old cache entries until the Location closes.
+Remove the extra setting once all supported versions handle
+[hook changes](https://github.com/anomalyco/opencode/issues/67116)
+and the same update test passes without it.
+
 ### 1.7.1: host-provided plugin SDK
 
 The server loads `@opencode/plugin` at setup. OpenCode CLI supplies its

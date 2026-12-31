@@ -719,6 +719,9 @@ async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void 
     contractVersion: CONTRACT_VERSION,
   });
 
+  // OpenCode caches the SDK and its models by settings across plugin updates.
+  // Give each registry a stable key so a replacement never reuses a closed one.
+  const museActivation = randomUUID();
   await ctx.provider.transform((editor) => {
     editor.add({
       info: {
@@ -731,7 +734,7 @@ async function setupMusePlugin(ctx: Plugin.Context, disposers: Array<() => void 
         // when no connection exists yet, so this link cannot hide the models.
         integrationID: Integration.ID.make(MUSE_INTEGRATION_ID),
         canonical: Provider.ID.make(PROVIDER_CANONICAL),
-        settings: { apiKey: PROVIDER_API_KEY },
+        settings: { apiKey: PROVIDER_API_KEY, museActivation },
       },
       models: modelInfos,
     });
