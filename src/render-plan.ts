@@ -491,10 +491,7 @@ function appendUnits(
       lost(selection, unit, "clipped", rendered.omittedBodyChars);
     }
     if (rendered.omitted > 0) {
-      // Count a notice only when the block emitted notice text. A clipped
-      // whitespace-only result reports wire loss but renders the empty-result
-      // sentence, so counting it would make `markers` disagree with the lines
-      // in the text; the loss is still in `charsOmitted` and `truncated`.
+      // Count a notice only when the block emitted notice text.
       if (rendered.markerChars > 0) selection.blockMarkers += 1;
       selection.charsOmitted += rendered.omitted;
     }

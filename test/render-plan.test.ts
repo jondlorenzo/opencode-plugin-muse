@@ -202,10 +202,7 @@ describe("T1: the plan keeps the newest turn and discloses every loss", () => {
     );
   });
 
-  test("a clipped whitespace-only result does not add a phantom marker", () => {
-    // Lease 8, 2026-11-28: this block clipped four wire characters but emitted
-    // `(no content was returned)`, with no marker text. Counting it as a block
-    // marker made `markers` disagree with the lines in the text.
+  test("a whitespace-only result adds neither a phantom marker nor phantom loss", () => {
     const prompt = asPrompt([user("q"), call("w"), result("w", "  \n\t "), user("done")]);
     const rendered = renderTranscriptDetailed(prompt, {
       maxTotalChars: 100_000,
@@ -215,8 +212,11 @@ describe("T1: the plan keeps the newest turn and discloses every loss", () => {
     expect(rendered.markers).toBe(1);
     expect(rendered.blockMarkers).toBe(1);
     expect(markerLines(rendered)).toBe(1);
-    // The wire loss is still recorded even though no notice was emitted.
-    expect(rendered.charsOmitted).toBe(12);
+    // Only the call's {"q":"w"} was clipped. The empty-result sentence
+    // is identical at every body cap and has no source text to lose.
+    expect(rendered.charsOmitted).toBe(8);
+    expect(rendered.text).toContain(marker(8, "block"));
+    expect(audit(rendered).failures).toEqual([]);
   });
 
   test("toolBlocks counts the blocks actually present, not the ones planned", () => {
