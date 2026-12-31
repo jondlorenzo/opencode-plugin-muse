@@ -36,11 +36,14 @@ function shellFixtures(file: string, names: string[]): PlatformSkip[] {
 export const PLATFORM_SKIPS: readonly PlatformSkip[] = [
   ...shellFixtures("test/doctor.test.ts", ["the pdf-text row finds pdftotext on PATH and warns without it"]),
   ...shellFixtures("test/media-attachments.test.ts", [
+    "an over-capacity batch still renders every part from its snapshot",
+    "the aggregate character budget evicts even under the count cap",
     "simultaneous transcriptions have private input files",
     "prewarmed audio renders its transcript from the cache",
     "MUSE_AUDIO_TRANSCRIBE=1 runs the transcriber and caches the transcript",
   ]),
   ...shellFixtures("test/pdf-staging.test.ts", [
+    "an over-capacity batch still extracts every PDF from its snapshot",
     "extracted text rides the turn and the staged path stays named",
     "a failing extractor keeps the staged-path pointer, no text",
     "empty extraction (a scanned PDF) keeps the staged-path pointer",
