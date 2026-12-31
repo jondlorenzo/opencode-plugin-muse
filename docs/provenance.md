@@ -247,6 +247,14 @@ The 224-file provider build now hashes to:
 d14e01c4eafb00bb666be1e7f806ba715917cdcd9b873a9e3defa14ee87eb6f1
 ```
 
+After 1.7.1, `6b98608` gives each plugin activation its own provider
+settings so OpenCode can tell the new model from a cached one whose
+session registry has closed. The 224-file provider build hashes to:
+
+```text
+1adc5fe55a230fe055b1a541b74725259ff966a74cf0f9f6c8dfa34e9c3f9327
+```
+
 `bash scripts/repro.sh` checks this hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.

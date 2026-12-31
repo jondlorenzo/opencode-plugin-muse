@@ -288,6 +288,9 @@ It checks the installation and shows rolling and weekly usage when available.
 npx --package=@jonathand34/opencode-plugin-muse@1.7.1 -- opencode-plugin-muse-doctor
 ```
 
+- `Muse Location disposed` after a plugin update: finish pending permission
+  prompts and forms, then run `opencode reload` and retry. Reload refreshes
+  all open directories and cancels unanswered prompts.
 - `NpmInstallFailedError`: install in your config directory and load the
   package from a local file instead:
 
