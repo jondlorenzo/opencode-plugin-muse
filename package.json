@@ -1,6 +1,6 @@
 {
   "name": "@jonathand34/opencode-plugin-muse",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Use Muse Ember for OpenCode subagents while keeping your main model. Connect your Muse Code subscription through the Muse CLI. No API key required.",
   "license": "MIT",
   "homepage": "https://github.com/jondlorenzo/opencode-plugin-muse#readme",

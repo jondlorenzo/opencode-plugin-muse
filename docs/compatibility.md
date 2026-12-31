@@ -15,7 +15,7 @@ the native-history default are not promised.
 
 ## Tested versions
 
-### Unreleased: host-provided plugin SDK
+### 1.7.0: host-provided plugin SDK
 
 The server loads `@opencode/plugin` at setup. OpenCode CLI supplies its
 own copy. Other hosts that call `setup` must provide the optional peer

@@ -232,7 +232,7 @@ marker shown in the transcript.
 3946422e76878d3c880209024098ce24c5dd5cd86d1e623e88491fdb2ff17ad8
 ```
 
-The unreleased provider loads its server module at setup so OpenCode
+In 1.7.0, `82fa717` loads the server module at setup so OpenCode
 supplies the plugin SDK. The SDK still defines the plugin and constructs
 the provider and model records. The 224-file provider build has this hash:
 

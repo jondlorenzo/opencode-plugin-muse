@@ -168,7 +168,7 @@ this checkout. The release rule is:
   review date;
 - **low or none:** record the result and proceed.
 
-### Unreleased: OpenCode supplies the plugin SDK
+### 1.7.0: OpenCode supplies the plugin SDK
 
 OpenCode supplies `@opencode/plugin` when it calls `setup`. A required peer
 made npm install the SDK and its dependencies in a clean app. Marking the
