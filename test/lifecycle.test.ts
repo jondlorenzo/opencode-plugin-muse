@@ -5,9 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HarnessEvent, HarnessToolBridge } from "../src/contract/index.js";
 import { MuseHarnessAdapter } from "../src/adapter.js";
+import { HostAdmission } from "../src/admission.js";
 import { contextNoticePath, readContextNotice } from "../src/context-notice.js";
 import { fingerprintCompactionOutput, fingerprintTranscript, sha256 } from "../src/fingerprint.js";
-import type { MuseNotification } from "../src/host.js";
+import { MspError, type MuseNotification } from "../src/host.js";
 import { Journal, OUTCOME_UNKNOWN_TEXT, type JournalBackend } from "../src/journal.js";
 import { HEADERS, MuseLanguageModel, toToolResult, type TranscriptRenderer } from "../src/language-model.js";
 import { HarnessError } from "../src/contract/index.js";
@@ -214,6 +215,27 @@ describe("MuseHarnessSession construction", () => {
       }
     },
   );
+
+  test("a refused resume releases the reservation; a lost reply holds it until host replacement", async () => {
+    const { host } = fakeHost();
+    const input = { sessionId: "oc", resumeSessionId: "native", cwd: "/tmp" };
+    const calls: string[] = [];
+    host.connection.command = async method => {
+      calls.push(method);
+      if (calls.length === 1) throw new MspError({
+        code: -32031, data: { kind: "backpressured", retryable: false }, message: "busy",
+      });
+      throw new Error("lost reply");
+    };
+    await expect(MuseHarnessSession.create(host, input)).rejects.toThrow("busy");
+    await expect(MuseHarnessSession.create(host, input)).rejects.toThrow("lost reply");
+    await expect(MuseHarnessSession.create(host, input)).rejects.toThrow("awaiting release");
+    expect(calls).toEqual(["session/resume", "session/resume"]);
+    const replacement = fakeHost({ "session/resume": { session: { sessionId: "native" } } });
+    const resumed = await MuseHarnessSession.create(replacement.host, input);
+    expect(resumed.resumeOutcome).toBe("resumed");
+    await resumed.close();
+  });
 
   test.each(["session/start", "session/resume", "hook/list"])(
     "%s timeout never registers a late result", async phase => {
@@ -612,7 +634,7 @@ describe("MuseHarnessSession turns", () => {
       );
       expect(refused?.code).toBe("unsupported");
       expect(refused?.message).toMatch(/absorbed this input into turn native-1/);
-      expect(refused?.message).toMatch(/steer instead/);
+      expect(refused?.message).toMatch(/Check its history/);
 
       // The dropped reservation does not block the next turn.
       const next = await session.startTurn({
@@ -1102,6 +1124,220 @@ describe("LiveSession step settling", () => {
       live.attach(step.controller);
       expect(step.parts.some((part) => part.type === "finish")).toBe(true);
       expect(step.closed()).toBe(true);
+    } finally {
+      await live.close();
+    }
+  });
+
+  /** A live session with a mutable offered-tool list, for buffered-call tests. */
+  function liveForBuffered(
+    tools: { name: string; inputSchema: Record<string, unknown> }[],
+  ): {
+    live: LiveSession;
+    session: MuseHarnessSession;
+    toolsRef: { current: { name: string; inputSchema: Record<string, unknown> }[] };
+  } {
+    const { host } = fakeHost({ "turn/start": { turnId: "native-turn" } });
+    const session = MuseHarnessSession.fromNativeSession(host, { sessionId: "oc", cwd: "/tmp" }, "native");
+    const toolsRef = { current: [...tools] };
+    return { live: new LiveSession("oc", session, toolsRef), session, toolsRef };
+  }
+
+  /** Register a parked bridge call the way the bridge does, capturing its rejection. */
+  function parkCall(live: LiveSession, id: string, name: string): { rejected: () => Error | undefined } {
+    let rejection: Error | undefined;
+    live.pending.set(id, {
+      id,
+      name,
+      input: {},
+      resolve: () => {},
+      reject: (error) => {
+        rejection = error;
+      },
+    });
+    return { rejected: () => rejection };
+  }
+
+  function noticeOf(parts: LanguageModelV3StreamPart[]): string {
+    const part = parts.find((entry) => entry.type === "text-delta");
+    return part?.type === "text-delta" ? part.delta : "";
+  }
+
+  function finishUnified(parts: LanguageModelV3StreamPart[]): string | undefined {
+    const part = parts.find((entry) => entry.type === "finish");
+    return part?.type === "finish" ? part.finishReason.unified : undefined;
+  }
+
+  test("a buffered call cancelled before delivery is not dispatched and the ended step says so", async () => {
+    const { live } = liveForBuffered([{ name: "lookup", inputSchema: { type: "object" } }]);
+    try {
+      live.setActiveTurn(true, "t1");
+      const parked = parkCall(live, "tc1", "lookup");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      // The bridge abort takes the pending entry out from under the queued part.
+      live.pending.delete("tc1");
+      live.endStep("tool-calls");
+
+      const step = fakeController();
+      live.attach(step.controller);
+      expect(step.parts.some((part) => part.type === "tool-call")).toBe(false);
+      expect(finishUnified(step.parts)).toBe("stop");
+      expect(noticeOf(step.parts)).toContain("lookup");
+      expect(noticeOf(step.parts)).toContain("not delivered and not run");
+      expect(noticeOf(step.parts)).toContain("cancelled before delivery");
+      expect(step.closed()).toBe(true);
+      expect(live.pendingCount()).toBe(0);
+      // The abort already settled the call; delivery must not settle it again.
+      expect(parked.rejected()).toBeUndefined();
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a buffered call whose tool was removed is dropped while its valid sibling still delivers", async () => {
+    const { live, toolsRef } = liveForBuffered([
+      { name: "lookup", inputSchema: { type: "object" } },
+      { name: "search", inputSchema: { type: "object" } },
+    ]);
+    try {
+      live.setActiveTurn(true, "t1");
+      const dropped = parkCall(live, "tc1", "lookup");
+      parkCall(live, "tc2", "search");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      live.emitToolCall({ toolCallId: "tc2", toolName: "search", input: { q: "y" } });
+      toolsRef.current = [{ name: "search", inputSchema: { type: "object" } }];
+      live.endStep("tool-calls");
+
+      const step = fakeController();
+      live.attach(step.controller);
+      const toolCalls = step.parts.filter((part) => part.type === "tool-call");
+      expect(toolCalls.map((part) => (part.type === "tool-call" ? part.toolCallId : ""))).toEqual(["tc2"]);
+      expect(finishUnified(step.parts)).toBe("tool-calls");
+      expect(noticeOf(step.parts)).toContain("lookup");
+      expect(noticeOf(step.parts)).toContain("no longer offered");
+      expect(dropped.rejected()?.message).toContain("did not run");
+      // The surviving sibling is still parked, awaiting its result.
+      expect(live.pendingCount()).toBe(1);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a buffered call whose tool definition changed is dropped and did not run", async () => {
+    const { live, toolsRef } = liveForBuffered([{ name: "lookup", inputSchema: { type: "object" } }]);
+    try {
+      live.setActiveTurn(true, "t1");
+      const parked = parkCall(live, "tc1", "lookup");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      toolsRef.current = [
+        { name: "lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } },
+      ];
+      live.endStep("tool-calls");
+
+      const step = fakeController();
+      live.attach(step.controller);
+      expect(step.parts.some((part) => part.type === "tool-call")).toBe(false);
+      expect(finishUnified(step.parts)).toBe("stop");
+      expect(noticeOf(step.parts)).toContain("definition changed");
+      expect(parked.rejected()?.message).toContain("did not run");
+      expect(live.pendingCount()).toBe(0);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a first tool call that arrives before its turn is recorded still delivers while that turn is live", async () => {
+    const { live } = liveForBuffered([{ name: "lookup", inputSchema: { type: "object" } }]);
+    try {
+      // No active turn yet: the start ack has not landed when the call arrives.
+      parkCall(live, "tc1", "lookup");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      live.setActiveTurn(true, "t1");
+
+      const step = fakeController();
+      live.attach(step.controller);
+      expect(step.parts.some((part) => part.type === "tool-call")).toBe(true);
+      expect(step.closed()).toBe(false);
+      expect(live.pendingCount()).toBe(1);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a buffered call whose turn ended before delivery is dropped even when it arrived before the turn was recorded", async () => {
+    const { live } = liveForBuffered([{ name: "lookup", inputSchema: { type: "object" } }]);
+    try {
+      const parked = parkCall(live, "tc1", "lookup");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      live.setActiveTurn(true, "t1");
+      live.setActiveTurn(false);
+      live.endStep("tool-calls");
+
+      const step = fakeController();
+      live.attach(step.controller);
+      expect(step.parts.some((part) => part.type === "tool-call")).toBe(false);
+      expect(finishUnified(step.parts)).toBe("stop");
+      expect(noticeOf(step.parts)).toContain("turn ended before delivery");
+      expect(parked.rejected()?.message).toContain("did not run");
+      expect(live.pendingCount()).toBe(0);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a buffered call is not dispatched after the session closes", async () => {
+    const { live } = liveForBuffered([{ name: "lookup", inputSchema: { type: "object" } }]);
+    try {
+      live.setActiveTurn(true, "t1");
+      parkCall(live, "tc1", "lookup");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      live.endStep("tool-calls");
+      await live.close();
+
+      const step = fakeController();
+      live.attach(step.controller);
+      expect(step.parts.some((part) => part.type === "tool-call")).toBe(false);
+      expect(finishUnified(step.parts)).toBe("stop");
+      expect(noticeOf(step.parts)).toContain("session was closed");
+      expect(live.pendingCount()).toBe(0);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a buffered call is not dispatched after the host exits", async () => {
+    const { live, session } = liveForBuffered([{ name: "lookup", inputSchema: { type: "object" } }]);
+    try {
+      live.setActiveTurn(true, "t1");
+      const parked = parkCall(live, "tc1", "lookup");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      Object.defineProperty(session, "hostExited", { value: true, configurable: true });
+      live.endStep("tool-calls");
+
+      const step = fakeController();
+      live.attach(step.controller);
+      expect(step.parts.some((part) => part.type === "tool-call")).toBe(false);
+      expect(finishUnified(step.parts)).toBe("stop");
+      expect(noticeOf(step.parts)).toContain("host exited");
+      expect(parked.rejected()?.message).toContain("did not run");
+      expect(live.pendingCount()).toBe(0);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a tool call emitted after close is rejected and never queued for delivery", async () => {
+    const { live } = liveForBuffered([{ name: "lookup", inputSchema: { type: "object" } }]);
+    try {
+      await live.close();
+      const parked = parkCall(live, "tc1", "lookup");
+      live.emitToolCall({ toolCallId: "tc1", toolName: "lookup", input: { q: "x" } });
+      expect(parked.rejected()?.message).toContain("did not run");
+      expect(live.pendingCount()).toBe(0);
+
+      const step = fakeController();
+      live.attach(step.controller);
+      expect(step.parts.some((part) => part.type === "tool-call")).toBe(false);
     } finally {
       await live.close();
     }
@@ -2119,6 +2355,90 @@ describe("toToolResult", () => {
 });
 
 describe("turn start admission", () => {
+  test("parents release capacity for children and interrupts bypass occupied slots", async () => {
+    const { host, commands } = fakeHost();
+    const owner = { ...host, admission: new HostAdmission("1"), ackDeadlineMs: 500 };
+    const open = (id: string) => MuseHarnessSession.fromNativeSession(owner, { sessionId: id, cwd: "/tmp" }, id);
+    const parent = open("parent"), child = open("child");
+    const message = { content: [{ type: "text" as const, text: "hi" }] };
+    await parent.startTurn({ turnId: "p", message });
+    await child.startTurn({ turnId: "c", message });
+    const held = Promise.withResolvers<void>();
+    const busy = owner.admission.run("turn", new AbortController().signal, () => held.promise);
+    await parent.interruptTurn({ turnId: "p" });
+    expect(commands.map(c => c.method)).toEqual(["turn/start", "turn/start", "turn/interrupt"]);
+    held.resolve();
+    await busy;
+    await Promise.all([parent.close(), child.close()]);
+  });
+
+  test("a queued turn reserves its session synchronously and cannot outlive close", async () => {
+    const { host, commands } = fakeHost();
+    const owner = { ...host, admission: new HostAdmission("1") };
+    const session = MuseHarnessSession.fromNativeSession(owner, { sessionId: "oc", cwd: "/tmp" }, "native");
+    const held = Promise.withResolvers<void>();
+    const busy = owner.admission.run("turn", new AbortController().signal, () => held.promise);
+    const message = { content: [{ type: "text" as const, text: "hi" }] };
+    const first = session.startTurn({ turnId: "first", message });
+    await expect(session.startTurn({ turnId: "other", message })).rejects.toThrow("still running");
+    const closing = session.close();
+    await expect(first).rejects.toThrow();
+    held.resolve();
+    await Promise.all([busy, closing]);
+    expect(commands.map(c => c.method)).toEqual(["session/leave"]);
+  });
+
+  test("cancellation during input preparation sends neither a turn nor an interrupt", async () => {
+    const { host, commands } = fakeHost();
+    const session = MuseHarnessSession.fromNativeSession(host, { sessionId: "oc", cwd: "/tmp" }, "native");
+    const ctrl = new AbortController();
+    const message = { content: [{ type: "text" as const, text: "hi" }] };
+    const pending = session.startTurn({ turnId: "cancelled", message, signal: ctrl.signal });
+    ctrl.abort();
+    await expect(pending).rejects.toThrow();
+    expect(commands).toHaveLength(0);
+    await session.startTurn({ turnId: "next", message });
+    expect(commands.map(c => c.method)).toEqual(["turn/start"]);
+    await session.close();
+  });
+
+  test("timed-out work holds its slot through the late receipt; queued timeouts never send", async () => {
+    const { host, commands } = fakeHost();
+    const receipt = Promise.withResolvers<Record<string, unknown>>();
+    const owner = { ...host, admission: new HostAdmission("1"), ackDeadlineMs: 30 };
+    owner.connection.command = async (method, params) => {
+      commands.push({ method, params });
+      return method === "turn/start" ? receipt.promise : {};
+    };
+    const session = MuseHarnessSession.fromNativeSession(owner, { sessionId: "oc", cwd: "/tmp" }, "native");
+    const message = { content: [{ type: "text" as const, text: "hi" }] };
+    await expect(session.startTurn({ turnId: "first", message })).rejects.toThrow("may have run");
+    await expect(session.startTurn({ turnId: "queued", message })).rejects.toThrow();
+    receipt.resolve({ disposition: "started", turnId: "late" });
+    await Bun.sleep(5);
+    expect(commands.map(c => c.method)).toEqual(["turn/start", "turn/interrupt", "turn/interrupt"]);
+    expect(commands.at(-1)?.params.turnId).toBe("late");
+    await session.close();
+  });
+
+  test("host shutdown removes queued opens without sending or blocking another host", async () => {
+    const stop = new AbortController();
+    const { host, commands } = fakeHost();
+    const owner = { ...host, admission: new HostAdmission("2"), stopped: stop.signal };
+    const held = Promise.withResolvers<void>();
+    const busy = owner.admission.run("turn", stop.signal, () => held.promise);
+    const input = { sessionId: "oc", cwd: "/tmp", resumeSessionId: "native" };
+    const queued = MuseHarnessSession.create(owner, input);
+    const other = fakeHost({ "session/resume": { session: { sessionId: "native" } } });
+    const active = await MuseHarnessSession.create({ ...other.host, admission: new HostAdmission() }, input);
+    stop.abort();
+    await expect(queued).rejects.toThrow();
+    held.resolve();
+    await busy;
+    await active.close();
+    expect(commands).toHaveLength(0);
+  });
+
   test("a transport failure replays the start under the same command id", async () => {
     // `Connection.command` replays nothing-admitted refusals itself, but a dead
     // transport or a lost response reaches this layer as a bare failure. The
@@ -2162,7 +2482,7 @@ describe("turn start admission", () => {
     expect(events.filter((event) => event.type === "turn.terminal")).toHaveLength(0);
   });
 
-  test("an unanswered start is replayed once at the deadline", async () => {
+  test("an unanswered start never queues a second write behind a stalled first one", async () => {
     // The wire sets no timeout, so without a local one this step would park for
     // as long as the connection lives.
     let calls = 0;
@@ -2187,13 +2507,12 @@ describe("turn start admission", () => {
       "native",
     );
     await drive(session, async () => {
-      const turn = await session.startTurn({
+      await expect(session.startTurn({
         turnId: "t1",
         message: { content: [{ type: "text", text: "hi" }] },
-      });
-      expect(turn.id).toBe("t1");
+      })).rejects.toThrow("Check its history");
     });
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
   });
 
   test("two failed admissions leave no phantom turn and no wedged session", async () => {
@@ -2228,7 +2547,7 @@ describe("turn start admission", () => {
         .startTurn({ turnId: "t1", message: { content: [{ type: "text", text: "hi" }] } })
         .catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(HarnessError);
-      expect(failure instanceof HarnessError ? failure.retryable : false).toBe(true);
+      expect(failure).toMatchObject({ retryable: false });
 
       // The late truth: `turn/started` and the reply the host really produced.
       session.handleNotification({
@@ -2303,11 +2622,12 @@ describe("turn start admission", () => {
     });
     expect(events.filter((event) => event.type === "turn.started")).toHaveLength(1);
     expect(events.filter((event) => event.type === "turn.terminal")).toHaveLength(1);
-    expect(calls).toBe(2);
+    expect(calls).toBe(1);
   });
 
   test("a step cancelled while the start is in flight retires the turn", async () => {
     const commands: RecordedCommand[] = [];
+    const submitted = Promise.withResolvers<void>();
     let starts = 0;
     const host: SessionHost = {
       connection: {
@@ -2315,6 +2635,7 @@ describe("turn start admission", () => {
         command: (method: string, params: Record<string, unknown>) => {
           commands.push({ method, params });
           if (method !== "turn/start") return Promise.resolve({});
+          submitted.resolve();
           starts += 1;
           return starts === 1
             ? new Promise<Record<string, unknown>>(() => {})
@@ -2339,6 +2660,7 @@ describe("turn start admission", () => {
           message: { content: [{ type: "text", text: "hi" }] },
         })
         .catch((error: unknown) => error);
+      await submitted.promise;
       controller.abort();
       const failure = await pending;
       expect(failure).toBeInstanceOf(HarnessError);

@@ -7,7 +7,9 @@ import type {
   LanguageModelV3StreamPart,
   LanguageModelV3StreamResult,
 } from "@ai-sdk/provider";
-import type { HarnessToolResult } from "./contract/index.js";
+import { HarnessError, type HarnessToolResult } from "./contract/index.js";
+import { admissionRefusal, MspError } from "./host.js";
+import { AdmissionFull } from "./admission.js";
 import { base64ByteLength, toolResultContentParts } from "./attachments.js";
 import { audit } from "./audit.js";
 import { writeContextNotice } from "./context-notice.js";
@@ -50,6 +52,24 @@ import { prewarmPdfAttachments, stagePdfAttachment } from "./pdf-staging.js";
 import { cachedAudioNotice, prewarmAudioAttachments } from "./audio-transcription.js";
 
 export const PROVIDER_ID = "muse";
+
+// OpenCode 2.7 retries thrown provider errors even with isRetryable: false.
+// Report a failed step with visible text so it neither retries nor continues
+// an empty response. Usage is unknown if the acknowledgement was lost.
+function failedSubmission(message: string): LanguageModelV3StreamResult {
+  const stream = new ReadableStream<LanguageModelV3StreamPart>({
+    start(controller) {
+      const id = "muse-submission";
+      controller.enqueue({ type: "stream-start", warnings: [] });
+      controller.enqueue({ type: "text-start", id });
+      controller.enqueue({ type: "text-delta", id, delta: message });
+      controller.enqueue({ type: "text-end", id });
+      controller.enqueue({ type: "finish", finishReason: { unified: "error", raw: "error" }, usage: toAIUsage({}) });
+      controller.close();
+    },
+  });
+  return { stream };
+}
 
 export const HEADERS = {
   kind: "x-opencode-muse-kind",
@@ -215,7 +235,19 @@ export class MuseLanguageModel implements LanguageModelV3 {
     if ((options.headers?.[HEADERS.kind] ?? "primary") !== "primary") return this.prepareStream(options);
     // Admission includes attachment processing and the wait for the turn ack.
     // After admission the registry can see active turns and parked tool calls.
-    return this.registry.withHost(() => this.prepareStream(options));
+    try {
+      return await this.registry.withHost(() => this.prepareStream(options));
+    } catch (error) {
+      if (options.abortSignal?.aborted) throw error;
+      if (error instanceof AdmissionFull) return failedSubmission(error.message);
+      if (admissionRefusal(error)) {
+        return failedSubmission(`Muse is busy (${error.code}). It did not accept this command. Let other requests finish before retrying.`);
+      }
+      if (error instanceof MspError && error.retryable === false) {
+        return failedSubmission(`Muse refused this request (${error.code}).`);
+      }
+      throw error;
+    }
   }
 
   private async prepareStream(options: LanguageModelV3CallOptions): Promise<LanguageModelV3StreamResult> {
@@ -635,7 +667,8 @@ export class MuseLanguageModel implements LanguageModelV3 {
             startAllowed = true;
             live.setActiveTurn(false);
           } else if (!signal.aborted) {
-            throw error;
+            if (admissionRefusal(error)) throw error;
+            return failedSubmission("Muse could not confirm the follow-up. Check the running turn before sending it again.");
           }
           // On abort the cancel path owns the turn; this step must not start
           // one either.
@@ -755,6 +788,14 @@ export class MuseLanguageModel implements LanguageModelV3 {
           // turn to interrupt; the turn is active now, so stop it here.
           if (signal.aborted) void live.interrupt();
         } catch (error) {
+          if (error instanceof HarnessError && !error.retryable &&
+              (error.code === "protocol_error" || error.code === "unsupported")) {
+            // A tool can arrive before the start receipt. Retire this bridge
+            // before another step can inherit it, even on caller cancellation.
+            this.registry.discard(sessionID, live);
+            if (!signal.aborted) return failedSubmission(error.message);
+            throw error;
+          }
           // Cancelled before the ack: the adapter retired the turn it had
           // admitted, so this step has nothing left to fail.
           if (!signal.aborted || live.isFresh) throw error;

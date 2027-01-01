@@ -17,7 +17,8 @@ import type {
 } from "./contract/index.js";
 import { HarnessError, nativeRef } from "./contract/index.js";
 import { decodeBase64Data, MAX_VIDEO_BYTES } from "./attachments.js";
-import { MspError } from "./host.js";
+import { commandOptions, MspError, sendTurn } from "./host.js";
+import type { HostAdmission } from "./admission.js";
 import { isProvenUnsentSteerError, ProvenUnsentSteerError } from "./msp-error-decision.js";
 import type { HostDeathReason, MuseNotification, NotificationSink } from "./host.js";
 import { startToolBridgeServer, normalizeToolName, BRIDGE_MCP_SERVER_NAME, type ToolBridgeServer } from "./bridge.js";
@@ -201,7 +202,7 @@ interface SessionConnection {
   command(
     method: string,
     params: Record<string, unknown>,
-    options?: { commandId?: string },
+    options?: { commandId?: string; retryDelay?: (attempt: number, error: MspError) => Promise<void> },
   ): Promise<Record<string, unknown>>;
   /**
    * Send a request-mode query (no injected `commandId`). Optional because the
@@ -213,6 +214,7 @@ interface SessionConnection {
 
 export interface SessionHost {
   readonly connection: SessionConnection;
+  readonly admission?: HostAdmission;
   readonly stopped?: AbortSignal;
   registerSink(sink: NotificationSink): void;
   unregisterSink(sessionId: string): void;
@@ -225,6 +227,8 @@ export interface SessionHost {
    * replay host or test double may not own a process.
    */
   close?(): Promise<void>;
+  /** Notify other sessions when a watchdog ends a shared host. */
+  forceClose?(): Promise<void>;
 }
 
 /** How long `turn/interrupt` gets on a host that may already be wedged. */
@@ -291,9 +295,19 @@ export function bounded<T>(
 // The same durable id on a replacement host is independent.
 const reservations = new WeakMap<SessionHost, Set<string>>();
 
+// Stop queued work and SDK backoff at the caller's deadline. A sent command
+// still owns its slot and any late receipt after the caller stops waiting.
+function submissionSignal(host: SessionHost, signal?: AbortSignal): AbortSignal {
+  const signals = [AbortSignal.timeout(host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS)];
+  if (host.stopped) signals.push(host.stopped);
+  if (signal) signals.push(signal);
+  return AbortSignal.any(signals);
+}
+
 async function leaveNative(host: SessionHost, sessionId: string): Promise<void> {
   if (host.stopped?.aborted) return;
   const { connection } = host;
+  const signal = submissionSignal(host);
   const commandId = connection.mintCommandId();
   const release = Promise.withResolvers<string>();
   const off = connection.addNotificationListener?.("session/leaveCompleted", event => {
@@ -302,12 +316,21 @@ async function leaveNative(host: SessionHost, sessionId: string): Promise<void> 
   try {
     // The command only acknowledges admission. The event can arrive first.
     const leave = async () => {
-      const ack = await connection.command("session/leave", { sessionId, stop: true }, { commandId });
+      const send = () => connection.command("session/leave", { sessionId, stop: true },
+        commandOptions(commandId, signal, host.admission));
+      const ack = await (host.admission?.run("session", signal, send) ?? send());
       if (!off || ack.status !== "accepted" || ack.commandId !== commandId) return false;
       return (await release.promise) === "released";
     };
     if (await bounded(leave(), host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, host.stopped, "session/leave")) {
       reservations.get(host)?.delete(sessionId);
+    } else if (off) {
+      console.warn("[opencode-muse] Muse did not confirm session release; reload the Location before resuming");
+    }
+  } catch (error) {
+    if (!host.stopped?.aborted) {
+      const code = error instanceof MspError ? ` (${error.code})` : "";
+      console.warn(`[opencode-muse] session/leave unconfirmed${code}; reload the Location before resuming`);
     }
   } finally {
     off?.();
@@ -505,6 +528,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     { resolve: () => void; reject: (error: Error) => void }
   >();
   private closing: Promise<void> | null = null;
+  private readonly lifetime = new AbortController();
   private closed = false;
   /** Set once the host died; a later close must not ask it to leave. */
   private hostGone = false;
@@ -598,23 +622,24 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     // construction is caught by the seed in `armWatchdog`.
     let bridgeListener: ((pending: number, label?: string) => void) | undefined;
     let bridgeServer: ToolBridgeServer | undefined;
-    if (input.toolBridge) {
+    const listen = async (pending: AbortSignal) => {
+      if (!input.toolBridge || bridgeServer) return;
       const listening = startToolBridgeServer(input.toolBridge, {
         onPendingChange: (pending, label) => bridgeListener?.(pending, label),
       });
       try {
-        bridgeServer = await bounded(listening, deadline, signal, "tool bridge");
+        bridgeServer = await bounded(listening, deadline, pending, "tool bridge");
       } catch (error) {
         void listening.then(server => server.close()).catch(() => undefined);
         throw error;
       }
-    }
+    };
     // `SessionConfig` is open: `mcpServers` and `developerPrompt` share it on
     // both start and resume. A blank developer prompt is the explicit clear and
     // would disable Muse's suppressible developer context, so only nonblank
     // text is forwarded.
     const developerPrompt = input.developerPrompt?.trim();
-    const config =
+    const config = () =>
       bridgeServer !== undefined || (developerPrompt !== undefined && developerPrompt.length > 0)
         ? {
             ...(bridgeServer === undefined
@@ -641,14 +666,14 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     // is not the safe middle: it refuses every unmatched bridged call (E-D24),
     // and an unseeded session has nothing to match.
     const approvalMode = input.toolBridge !== undefined ? "allowAll" : input.approvalMode;
-    const startParams = () => ({
+    const startParams = (settings: ReturnType<typeof config>) => ({
       workspaceRoot: input.cwd,
       // Muse's authenticated provider is `meta`; without this the host can
       // fall back to provider `muse`, which has no login.
       providerId: "meta",
       ...(input.model ? { modelId: input.model } : {}),
       ...(approvalMode ? { approvalMode } : {}),
-      ...(config === undefined ? {} : { config }),
+      ...(settings === undefined ? {} : { config: settings }),
     });
     const held = reservations.get(host) ?? new Set<string>();
     reservations.set(host, held);
@@ -656,17 +681,25 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       signal?.throwIfAborted();
       const commandId = host.connection.mintCommandId();
       const method = resumeId === undefined ? "session/start" : "session/resume";
-      const params = resumeId === undefined ? startParams() : {
-        sessionId: resumeId,
-        ...(input.model ? { modelId: input.model } : {}),
-        ...(config === undefined ? {} : { config }),
-      };
       if (resumeId !== undefined) {
-        if (held.has(resumeId)) throw new Error("Muse session is still in use or awaiting release");
+        if (held.has(resumeId)) throw new Error("Muse session is still in use or awaiting release; reload the Location if it remains unavailable");
         held.add(resumeId);
       }
-      const send = async () => host.connection.command(method, params, { commandId });
-      const work = send();
+      const pending = submissionSignal(host, signal);
+      let submitted = false;
+      const send = async () => {
+        if (input.toolBridge && !bridgeServer) await listen(pending);
+        pending.throwIfAborted();
+        const settings = config();
+        const params = resumeId === undefined ? startParams(settings) : {
+          sessionId: resumeId,
+          ...(input.model ? { modelId: input.model } : {}),
+          ...(settings === undefined ? {} : { config: settings }),
+        };
+        submitted = true;
+        return host.connection.command(method, params, commandOptions(commandId, pending, host.admission));
+      };
+      const work = host.admission?.run("session", pending, send) ?? send();
       try {
         return await bounded(work, deadline, signal, method);
       } catch (error) {
@@ -677,8 +710,12 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
           if (!id || (resumeId === undefined ? held.has(id) : id !== resumeId)) return;
           held.add(id);
           await leaveNative(host, id);
-        }, () => {
-          if (resumeId !== undefined) held.delete(resumeId);
+        }, failure => {
+          // A lost reply can leave an owner on the host. Only an unsent
+          // command or a settled refusal releases this reservation.
+          if (resumeId !== undefined && (!submitted || failure instanceof MspError || missingSession(failure, commandId))) {
+            held.delete(resumeId);
+          }
         }).catch(() => undefined);
         if (resumeId !== undefined && missingSession(error, commandId)) return undefined;
         throw error;
@@ -854,7 +891,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
   }
 
   private assertOpen(): void {
-    if (this.closed) {
+    if (this.closed || this.closing || this.hostGone) {
       throw new HarnessError({
         code: "session_stopped",
         adapterId: ADAPTER_ID,
@@ -918,6 +955,8 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
 
   async startTurn(input: StartTurnInput): Promise<HarnessTurn> {
     this.assertOpen();
+    const signal = this.turnSignal(input.signal);
+    signal.throwIfAborted();
     // Muse absorbs a submit into the running turn (`ifBusy` defaults to
     // `queue`), but this adapter models one native turn per host turn. opencode
     // steers instead of submitting while a turn runs, so refusing is the honest
@@ -943,8 +982,6 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     // above is check-before-await otherwise: a second submit arriving while
     // this command is in flight sees no turn yet, sends its own, and Muse
     // absorbs one into the other.
-    // ponytail: same-tick reservation bounds the duplicate-start race (G3);
-    // a submit landing across an await boundary can still double-send.
     // Upgrade path: serialize startTurn on a per-session promise chain if
     // the race ever bites in production.
     const reservation: ActiveTurn = {
@@ -962,38 +999,27 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       terminal: false,
     };
     this.turns.set(input.turnId, reservation);
-    // Building the parts may upload a video attachment. That happens before
-    // anything is sent, so a failure retires the reservation exactly like a
-    // refused start below: no phantom turn, no mapping, nothing admitted.
-    let inputParts: Array<Record<string, unknown>>;
-    try {
-      inputParts = await toTurnInputParts(this.host.connection, this.nativeId, input.message, input.signal);
-    } catch (error) {
-      this.pendingStarts.delete(commandId);
-      if (this.hostToNative.get(input.turnId) === commandId) this.hostToNative.delete(input.turnId);
-      if (this.nativeToHost.get(commandId) === input.turnId) this.nativeToHost.delete(commandId);
-      this.assumedTurnIds.delete(commandId);
-      const started = this.turns.get(input.turnId);
-      if (started !== undefined && !started.terminal) this.turns.delete(input.turnId);
-      throw error;
-    }
-    const params: Record<string, unknown> = {
-      sessionId: this.nativeId,
-      ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
-      // A start that follows a proven-unsent steer must never land as a silent
-      // second turn on a stale host: `queue` would do exactly that. `steer`
-      // folds the text into the still-live turn instead.
-      ...(input.afterProvenUnsentSteer ? { ifBusy: "steer" } : {}),
-      input: inputParts,
-    };
+    let sent = false;
     let result: Record<string, unknown>;
+    let work: Promise<Record<string, unknown>> | undefined;
     try {
-      result = await this.admitTurn(params, commandId, input.signal);
+      const parts = await toTurnInputParts(this.host.connection, this.nativeId, input.message, signal);
+      const pending = submissionSignal(this.host, signal);
+      const send = () => {
+        pending.throwIfAborted();
+        return this.admitTurn({
+          sessionId: this.nativeId,
+          ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
+          // Never queue a second turn after a proven-unsent steer.
+          ...(input.afterProvenUnsentSteer ? { ifBusy: "steer" } : {}),
+          input: parts,
+        }, commandId, pending, possible => { sent = possible; });
+      };
+      work = this.host.admission?.run("turn", pending, send) ?? send();
+      result = await bounded(work, this.host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS, signal);
     } catch (error) {
-      if (error instanceof MspError) {
-        // A refused start must not leave the reservation, a phantom turn, or a
-        // mapping behind, whether the host refused it or `turn/started` beat
-        // it: the server judged the command and admitted nothing.
+      if (!sent || error instanceof MspError) {
+        // Unsent and refused starts leave no reservation or phantom turn.
         this.pendingStarts.delete(commandId);
         if (this.hostToNative.get(input.turnId) === commandId) this.hostToNative.delete(input.turnId);
         if (this.nativeToHost.get(commandId) === input.turnId) this.nativeToHost.delete(commandId);
@@ -1016,11 +1042,20 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       void this.host.connection
         .command("turn/interrupt", { sessionId: this.nativeId, turnId: commandId })
         .catch(() => {});
+      // A transport write can outlive the first interrupt. Only target a
+      // confirmed new turn, never a steer absorbed by someone else's turn.
+      void work?.then(ack => {
+        if (this.lifetime.signal.aborted || this.host.stopped?.aborted) return;
+        if (ack.disposition !== "started" || ack.startedNewTurn === false) return;
+        return this.host.connection.command("turn/interrupt", {
+          sessionId: this.nativeId, turnId: typeof ack.turnId === "string" ? ack.turnId : commandId,
+        });
+      }).catch(() => {});
       throw new HarnessError({
         code: "protocol_error",
         adapterId: ADAPTER_ID,
-        retryable: true,
-        message: `Muse did not answer turn/start (${commandId}); the turn may have been admitted, so retry as a new step`,
+        retryable: false,
+        message: `Muse did not confirm turn/start (${commandId}). The turn may have run. Check its history and any tool effects before retrying.`,
         cause: error,
       });
     }
@@ -1053,7 +1088,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       const reserved = this.turns.get(input.turnId);
       if (reserved !== undefined && !reserved.terminal) this.turns.delete(input.turnId);
       const absorbed = queuedAfterSteer
-        ? `queued this input after a proven-unsent steer (${acked ?? "not yet named"}); no second turn was started`
+        ? `queued this input after a proven-unsent steer (${acked ?? "not yet named"})`
         : disposition === "queued"
           ? `queued this input for a later turn (${acked ?? "not yet named"})`
           : disposition === "steered"
@@ -1062,8 +1097,8 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
       throw new HarnessError({
         code: "unsupported",
         adapterId: ADAPTER_ID,
-        retryable: !queuedAfterSteer,
-        message: `Muse ${absorbed}; this adapter runs one turn at a time, so steer instead`,
+        retryable: false,
+        message: `Muse ${absorbed}. Check its history and any tool effects before retrying.`,
       });
     }
     const nativeTurnId = acked ?? commandId;
@@ -1244,48 +1279,43 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
         // A wedged host answers nothing; that is the case this ladder is for.
       }
       try {
-        await this.host.close?.();
+        await (this.host.forceClose?.() ?? this.host.close?.());
       } catch {
         // Closing is best-effort; the turn is already retired.
       }
-      // Only after the connection is closed is this session safe to replace;
-      // a concurrent reopen waits on `hostEnding` instead of receiving it.
+      // A replay host may not broadcast the exit.
       this.handleHostExit("exited");
     })();
     return this.hostEndingPromise;
   }
 
-  /**
-   * Send `turn/start`, replaying it once under the same command id when the
-   * failure proves nothing.
-   *
-   * `Connection.command` already replays the two nothing-admitted refusals
-   * (`-32001`, `-32031`) under this id and rejects a replay whose ack would
-   * differ, so a second send cannot double-execute; what it cannot do is replay
-   * a dead transport or a response that never arrived. Those are the cases
-   * here. A server-authored `MspError` is a judgment and is not replayed.
-   */
+  private turnSignal(signal?: AbortSignal): AbortSignal {
+    const signals = [this.lifetime.signal];
+    if (this.host.stopped) signals.push(this.host.stopped);
+    if (signal) signals.push(signal);
+    return AbortSignal.any(signals);
+  }
+
+  // Only replay a settled transport failure. A missing receipt might still
+  // have a frame waiting on the SDK's write tail. Never queue a second one.
   private async admitTurn(
     params: Record<string, unknown>,
     commandId: string,
-    signal: AbortSignal | undefined,
+    signal: AbortSignal,
+    onSubmission: (possible: boolean) => void,
   ): Promise<Record<string, unknown>> {
-    const deadline = this.host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS;
+    const send = (observe?: typeof onSubmission) =>
+      sendTurn(this.host.connection, "turn/start", params, commandId, signal, this.host.admission, observe);
     try {
-      return await bounded(
-        this.host.connection.command("turn/start", params, { commandId }),
-        deadline,
-        signal,
-      );
+      return await send(onSubmission);
     } catch (error) {
-      if (error instanceof MspError || signal?.aborted === true) throw error;
-      // Byte-identical params under the original id: the host records the ack
-      // once and serves it again, so this cannot run the input twice.
-      return await bounded(
-        this.host.connection.command("turn/start", params, { commandId }),
-        deadline,
-        signal,
-      );
+      if (error instanceof MspError || signal.aborted) throw error;
+      // A refusal on replay says nothing about the first attempt.
+      try {
+        return await send();
+      } catch {
+        throw error;
+      }
     }
   }
 
@@ -1342,6 +1372,8 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
 
   async steerTurn(input: SteerTurnInput, signal?: AbortSignal): Promise<void> {
     this.assertOpen();
+    signal = this.turnSignal(signal);
+    signal.throwIfAborted();
     const nativeTurnId = this.nativeTurnId(input.turnId);
     if (nativeTurnId === undefined) {
       throw new HarnessError({
@@ -1359,17 +1391,17 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     // A video upload runs before the command is sent, so its failure proves
     // the steer unsent and propagates unchanged: the caller fails closed.
     const inputParts = await toTurnInputParts(this.host.connection, this.nativeId, input.message, signal);
+    signal.throwIfAborted();
     try {
       await bounded(
-        this.host.connection.command(
-          "turn/steer",
+        sendTurn(this.host.connection, "turn/steer",
           {
             sessionId: this.nativeId,
             expectedTurnId: nativeTurnId,
             ...(input.reasoningEffort ? { reasoningEffort: input.reasoningEffort } : {}),
             input: inputParts,
           },
-          { commandId },
+          commandId, submissionSignal(this.host, signal), this.host.admission,
         ),
         this.host.ackDeadlineMs ?? DEFAULT_ACK_DEADLINE_MS,
         signal,
@@ -1540,7 +1572,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
 
   /** True once the host died under this session; it cannot serve a turn again. */
   get hostExited(): boolean {
-    return this.hostGone;
+    return this.hostGone || this.host.stopped?.aborted === true;
   }
 
   /** The watchdog is still tearing this host down; wait before reopening. */
@@ -1578,6 +1610,7 @@ export class MuseHarnessSession implements HarnessSession, NotificationSink {
     if (this.closing) return this.closing;
     this.closing = (async () => {
       if (this.closed) return;
+      this.lifetime.abort(new Error("Muse session closed"));
       this.stopWatchdog();
       // Settle anything still open so the stream never ends with a hung item.
       for (const active of this.turns.values()) {

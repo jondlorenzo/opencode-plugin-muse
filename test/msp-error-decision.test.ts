@@ -240,13 +240,20 @@ async function outcome<T>(work: Promise<T>, ms = 500): Promise<Outcome<T>> {
   }
 }
 
-async function runTwoSteps(stack: Stack): Promise<Outcome<unknown>> {
+async function runTwoSteps(stack: Stack) {
   const running = await stack.model.doStream(request([system, first]));
   await tick();
   const next = await outcome(stack.model.doStream(request([system, first, working, second])));
-  if (next.status === "resolved") await (next.value as { stream: { cancel(): Promise<void> } }).stream.cancel();
   await running.stream.cancel();
   return next;
+}
+
+async function failureText(next: Awaited<ReturnType<typeof runTwoSteps>>) {
+  if (next.status !== "resolved") throw new Error(`No terminal notice: ${next.status}`);
+  const parts = await Array.fromAsync(next.value.stream);
+  expect(parts.at(-1)).toMatchObject({ type: "finish", finishReason: { unified: "error" } });
+  expect(parts.some(part => part.type === "tool-call")).toBe(false);
+  return parts.map(part => part.type === "text-delta" ? part.delta : "").join("");
 }
 
 function completed(): Record<string, unknown> {
@@ -262,6 +269,37 @@ function allowlistedRefusal(commandId: string | undefined): MspError {
   });
 }
 
+describe("provider submission failures", () => {
+  test("a refusal on replay cannot prove the original start was unsent", async () => {
+    const stack = buildStack({
+      steer: async () => ({}),
+      start: (_, ordinal) => {
+        if (ordinal === 1) throw new Error("lost reply");
+        throw new MspError({ code: -32031, message: "busy", data: { kind: "backpressured" } });
+      },
+    });
+    const result = await outcome(stack.model.doStream(request([system, first])));
+    expect(await failureText(result)).toInclude("may have run");
+    expect(stack.commands.filter(c => c.method === "turn/start").map(c => c.commandId)).toEqual(["cmd-0", "cmd-0"]);
+    expect(stack.commands.filter(c => c.method === "session/leave")).toHaveLength(1);
+  });
+
+  test("a definitive refusal ends the step without exposing the command payload", async () => {
+    const stack = buildStack({
+      steer: async () => ({}),
+      start: () => {
+        throw new MspError({ code: -32031, message: "secret-canary", data: { kind: "backpressured", retryable: false } });
+      },
+    });
+    const result = await outcome(stack.model.doStream(request([system, first])));
+    const text = await failureText(result);
+    expect(text).toContain("-32031");
+    expect(text).not.toContain("secret-canary");
+    expect(stack.startTexts).toHaveLength(1);
+    await stack.session.close();
+  });
+});
+
 describe("steer failure at the real seam (offline fake transport)", () => {
   test("allowlisted refusal falls through once, with ifBusy: steer on the fallback start", async () => {
     const stack = buildStack({
@@ -275,6 +313,7 @@ describe("steer failure at the real seam (offline fake transport)", () => {
     const next = await runTwoSteps(stack);
 
     expect(next.status).toBe("resolved");
+    if (next.status === "resolved") await next.value.stream.cancel();
     expect(stack.commands.filter((entry) => entry.method === "turn/steer")).toHaveLength(1);
     const starts = stack.commands.filter((entry) => entry.method === "turn/start");
     expect(starts).toHaveLength(2);
@@ -283,7 +322,7 @@ describe("steer failure at the real seam (offline fake transport)", () => {
     expect(stack.appliedSteer).toEqual([]);
   });
 
-  const failingCases: Array<{ name: string; make: (commandId: string | undefined) => unknown }> = [
+  const failingCases: Array<{ name: string; notice?: string; make: (commandId: string | undefined) => unknown }> = [
     {
       name: "reason present",
       make: (commandId) =>
@@ -318,11 +357,13 @@ describe("steer failure at the real seam (offline fake transport)", () => {
     },
     {
       name: "code -32001",
+      notice: "busy (-32001)",
       make: () =>
         new MspError({ code: -32001, message: "refused", data: { kind: "overloaded" } }),
     },
     {
       name: "code -32031",
+      notice: "busy (-32031)",
       make: () =>
         new MspError({ code: -32031, message: "refused", data: { kind: "backpressured" } }),
     },
@@ -350,7 +391,7 @@ describe("steer failure at the real seam (offline fake transport)", () => {
 
       const next = await runTwoSteps(stack);
 
-      expect(next.status).toBe("rejected");
+      expect(await failureText(next)).toContain(failing.notice ?? "could not confirm");
       expect(stack.commands.filter((entry) => entry.method === "turn/steer")).toHaveLength(1);
       expect(stack.commands.filter((entry) => entry.method === "turn/start")).toHaveLength(1);
       expect(stack.startTexts.filter((text) => text === "second")).toHaveLength(0);
@@ -380,7 +421,7 @@ describe("steer failure at the real seam (offline fake transport)", () => {
 
     const next = await runTwoSteps(stack);
 
-    expect(next.status).toBe("rejected");
+    expect(await failureText(next)).toContain("could not confirm");
     expect(stack.appliedSteer).toEqual(["second"]);
     expect(stack.commands.filter((entry) => entry.method === "turn/start")).toHaveLength(1);
     expect(stack.startTexts.filter((text) => text === "second")).toHaveLength(0);
@@ -401,10 +442,7 @@ describe("steer failure at the real seam (offline fake transport)", () => {
 
     const next = await runTwoSteps(stack);
 
-    expect(next.status).toBe("rejected");
-    if (next.status === "rejected") {
-      expect(String(next.error)).toMatch(/queued this input after a proven-unsent steer/);
-    }
+    expect(await failureText(next)).toMatch(/queued this input after a proven-unsent steer/);
     // Two start submits: the first turn and the single fall-through. No retry.
     expect(stack.commands.filter((entry) => entry.method === "turn/start")).toHaveLength(2);
     expect(stack.startTexts.filter((text) => text === "second")).toHaveLength(1);

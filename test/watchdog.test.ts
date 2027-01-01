@@ -3,6 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HarnessEvent, HarnessToolBridge } from "../src/contract/index.js";
+import type { NotificationSink } from "../src/host.js";
 import { MuseHarnessSession, type SessionHost } from "../src/session.js";
 import {
   createTurnWatchdog,
@@ -686,6 +687,50 @@ describe("declaring the wait", () => {
   }, 10_000);
 });
 
+/**
+ * A shared host whose `forceClose` reports the exit to every registered
+ * sink, waits on the gate, then fails its connection close — the shape a
+ * wedged real host presents. `turn/interrupt` answers at once, so the
+ * ladder reaches the close without waiting out its budget.
+ */
+function sharedHost(closeGate: Promise<void>): LadderHost {
+  const steps: string[] = [];
+  const sinks = new Map<string, NotificationSink>();
+  let counter = 0;
+  let natives = 0;
+  let reported = false;
+  const host: SessionHost = {
+    connection: {
+      mintCommandId: () => `cmd-${counter++}`,
+      command: async (method: string, params?: Record<string, unknown>) => {
+        steps.push(method);
+        if (method === "session/start") return { session: { sessionId: `native-${++natives}` } };
+        if (method === "turn/start") return { turnId: `nt-${params?.sessionId}`, startedNewTurn: true };
+        return {};
+      },
+    },
+    registerSink: (sink) => {
+      sinks.set(sink.sessionId, sink);
+    },
+    unregisterSink: (sessionId) => {
+      sinks.delete(sessionId);
+    },
+    close: async () => {
+      steps.push("host.close");
+    },
+    forceClose: async () => {
+      steps.push("host.forceClose");
+      if (!reported) {
+        reported = true;
+        for (const sink of [...sinks.values()]) sink.handleHostExit?.("exited");
+      }
+      await closeGate;
+      throw new Error("close failed");
+    },
+  };
+  return { host, steps };
+}
+
 describe("the abort ladder", () => {
   test("an idle turn fails as a timeout, interrupts, then closes the host", async () => {
     process.env.MUSE_IDLE_TIMEOUT_MS = "20";
@@ -749,5 +794,71 @@ describe("the abort ladder", () => {
     expect(steps).not.toContain("turn/interrupt");
     expect(steps).not.toContain("host.close");
     await session.close();
+  }, 10_000);
+
+  test("the last rung ends a shared host for every session on it, exactly once", async () => {
+    process.env.MUSE_IDLE_TIMEOUT_MS = "20";
+    process.env.MUSE_FIRST_BYTE_TIMEOUT_MS = "1000";
+    process.env.MUSE_IDLE_WARN_MS = "0";
+    const root = await mkdtemp(join(tmpdir(), "muse-watchdog-"));
+    const gate = Promise.withResolvers<void>();
+    const { host, steps } = sharedHost(gate.promise);
+    const wedged = await MuseHarnessSession.create(host, { sessionId: "oc-a", cwd: root });
+    const sibling = await MuseHarnessSession.create(host, { sessionId: "oc-b", cwd: root });
+    const wedgedEvents = await collect(wedged);
+    const siblingEvents = await collect(sibling);
+    await wedged.startTurn({ turnId: "t-a", message: { content: [{ type: "text", text: "hi" }] } });
+    await sibling.startTurn({ turnId: "t-b", message: { content: [{ type: "text", text: "hi" }] } });
+    sibling.handleNotification({
+      method: "turn/started",
+      params: { sessionId: sibling.nativeSessionId, turnId: `nt-${sibling.nativeSessionId}` },
+    } as never);
+    // One frame proves the stream opened, then silence on this session only.
+    wedged.handleNotification({
+      method: "item/delta",
+      params: { sessionId: wedged.nativeSessionId },
+    } as never);
+    for (let attempt = 0; attempt < 50 && !steps.includes("host.forceClose"); attempt += 1) {
+      // The sibling is alive, not silent: keep its own clock fed so only
+      // the wedged session's expiry can bring the host down.
+      sibling.handleNotification({
+        method: "item/delta",
+        params: { sessionId: sibling.nativeSessionId },
+      } as never);
+      await sleep(10);
+    }
+
+    expect(steps).toContain("turn/interrupt");
+    expect(steps).toContain("host.forceClose");
+    expect(steps).not.toContain("host.close");
+    // The forced close has reported the exit but not yet finished closing:
+    // the sibling settles now, not after a drain that is about to fail.
+    expect(siblingEvents.filter((event) => event.type === "turn.terminal")).toHaveLength(1);
+    const siblingTerminal = siblingEvents.find((event) => event.type === "turn.terminal");
+    expect(
+      siblingTerminal && "failure" in siblingTerminal ? siblingTerminal.failure?.code : undefined,
+    ).toBe("event_stream_failed");
+    expect(sibling.hostExited).toBe(true);
+    expect(wedged.hostExited).toBe(true);
+    // While the close is still in flight the wedged session is not yet safe
+    // to replace: a reopen waits on `hostEnding`.
+    const ending = wedged.hostEnding;
+    expect(ending).toBeDefined();
+    expect(
+      await Promise.race([ending!.then(() => "ended"), sleep(10).then(() => "pending")]),
+    ).toBe("pending");
+
+    gate.resolve();
+    await ending;
+    // Neither a second forced close nor a second report settles anything again.
+    await expect(host.forceClose?.() as Promise<void>).rejects.toThrow("close failed");
+    sibling.handleHostExit("exited");
+    await sleep(20);
+    expect(siblingEvents.filter((event) => event.type === "turn.terminal")).toHaveLength(1);
+    expect(wedgedEvents.filter((event) => event.type === "turn.terminal")).toHaveLength(1);
+    const wedgedTerminal = wedgedEvents.find((event) => event.type === "turn.terminal");
+    expect(
+      wedgedTerminal && "failure" in wedgedTerminal ? wedgedTerminal.failure?.code : undefined,
+    ).toBe("host_idle_timeout");
   }, 10_000);
 });

@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join, win32 } from "node:path";
+import * as sdk from "@muse-code/sdk";
 import {
   MspError,
   spawnMspConnection,
@@ -11,9 +12,67 @@ import {
   type SpawnedMspConnection,
 } from "@muse-code/sdk";
 import { envWithoutMetaApiKey } from "./child-env.js";
+import { HostAdmission } from "./admission.js";
 import { packageVersion } from "./version.js";
 
 export { MspError };
+
+/** Match local admission refusals by both code and kind. */
+export function admissionRefusal(error: unknown): error is MspError {
+  return error instanceof MspError && (
+    (error.code === -32031 && error.kind === "backpressured") ||
+    (error.code === -32001 && error.kind === "overloaded")
+  );
+}
+
+/** The SDK chooses eligible refusals, attempt count and command identity.
+ * Its public delay hook lets cancellation stop retries during backoff.
+ * It cannot withdraw a frame already queued inside the SDK. */
+export function commandOptions(
+  commandId: string, signal: AbortSignal, admission?: HostAdmission, onRefusal?: () => void,
+) {
+  return {
+    commandId,
+    async retryDelay(attempt: number, error: MspError) {
+      onRefusal?.();
+      if (error.code === -32031 && error.kind === "backpressured") admission?.observe(error.data.capacity);
+      if (signal.aborted) throw error;
+      const ceiling = Math.min(2000, 50 * 2 ** (attempt - 1));
+      await new Promise(resolve => setTimeout(resolve, Math.floor(Math.random() * (ceiling + 1))));
+      if (signal.aborted) throw error;
+    },
+  };
+}
+
+/** SDK 1.5.5 also exports a write-time check for its approval client. This
+ * extra protection is optional: a future SDK may remove both symbols.
+ * Keep the public cancellation, backoff and late-receipt paths independent. */
+export async function sendTurn(
+  connection: Pick<Connection, "command">,
+  method: "turn/start" | "turn/steer",
+  params: Record<string, unknown>,
+  commandId: string,
+  signal: AbortSignal,
+  admission?: HostAdmission,
+  onSubmission?: (possible: boolean) => void,
+): Promise<Record<string, unknown>> {
+  signal.throwIfAborted();
+  if (connection instanceof sdk.Connection &&
+      typeof sdk.commandWhileCurrent === "symbol" && typeof sdk.commandDropped === "symbol" &&
+      typeof connection[sdk.commandWhileCurrent] === "function") {
+    const options = commandOptions(commandId, signal, admission, () => onSubmission?.(false));
+    const result = await connection[sdk.commandWhileCurrent](method, params, () => {
+      if (signal.aborted) return false;
+      onSubmission?.(true);
+      return true;
+    }, options);
+    if (result === sdk.commandDropped) throw signal.reason ?? new Error("Muse command withdrawn");
+    return result;
+  }
+  // With public command() the write boundary is opaque, including retries.
+  onSubmission?.(true);
+  return connection.command(method, params, commandOptions(commandId, signal, admission));
+}
 
 /** Suffix Muse appends to a model id to select its contributor variant. */
 export const CONTRIBUTOR_SUFFIX = "-contributor";
@@ -459,6 +518,7 @@ export function resolveMuseBinFromProcess(
  * answer travels later as a command.
  */
 export class MuseHost {
+  readonly admission: HostAdmission;
   readonly connection: Connection;
   /** The SDK's full initialize result; narrowing it hides schema drift. */
   readonly initializeResult: SpawnedMspConnection["initializeResult"];
@@ -474,6 +534,7 @@ export class MuseHost {
   readonly stopped: AbortSignal;
   private readonly child: MuseServeChild;
   private readonly sinks = new Map<string, NotificationSink>();
+  private readonly stopController: AbortController;
   private closed = false;
   private exitAnnounced = false;
   private resolveGone: (reason: HostDeathReason) => void = () => {};
@@ -484,7 +545,10 @@ export class MuseHost {
     fingerprintWarning: FingerprintWarning | undefined,
     child: MuseServeChild,
     exited: Promise<ProcessExit>,
+    env: NodeJS.ProcessEnv = process.env,
   ) {
+    const key = "MUSE_SERVE_COMMAND_ADMISSION_CAPACITY";
+    this.admission = new HostAdmission(process.platform === "win32" ? envValue(env, key) : env[key]);
     this.connection = connection;
     this.initializeResult = initializeResult;
     this.fingerprintWarning = fingerprintWarning;
@@ -493,11 +557,9 @@ export class MuseHost {
     this.gone = new Promise<HostDeathReason>((resolve) => {
       this.resolveGone = resolve;
     });
-    // One subscription per host. Short-lived waits can detach from the
-    // signal instead of accumulating promise handlers until the host exits.
-    const lifetime = new AbortController();
-    this.stopped = lifetime.signal;
-    void this.gone.then(reason => lifetime.abort(new Error(`Muse host stopped: ${reason}`)));
+    // Stop accepting work synchronously, before the transport drains.
+    this.stopController = new AbortController();
+    this.stopped = this.stopController.signal;
   }
 
   static async spawn(options: MuseHostOptions = {}): Promise<MuseHost> {
@@ -541,6 +603,7 @@ export class MuseHost {
       spawned.fingerprintWarning,
       spawned.child,
       spawned.exited,
+      options.env,
     );
     host.startRouting();
     return host;
@@ -651,6 +714,7 @@ export class MuseHost {
   private announceExit(reason: HostDeathReason): void {
     if (this.closed || this.exitAnnounced) return;
     this.exitAnnounced = true;
+    this.stopController.abort(new Error(`Muse host stopped: ${reason}`));
     this.resolveGone(reason);
     // Copy: a sink may unregister itself while this loop runs.
     for (const sink of [...this.sinks.values()]) sink.handleHostExit?.(reason);
@@ -674,12 +738,15 @@ export class MuseHost {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    await this.connection.close();
-    // A closed host serves nothing, which is what `gone` promises. The adapter
-    // caches hosts and drops them on this signal, so without it a host ended by
-    // the watchdog would be handed to the next open, already dead. Sinks are
-    // not notified: an intentional close is not a crash, and the session that
-    // asked for it has already retired its turn.
+    // Intentional shutdown drops the cache without reporting a crash.
+    this.stopController.abort(new Error("Muse host stopped: exited"));
     this.resolveGone("exited");
+    await this.connection.close();
+  }
+
+  /** A watchdog ends every session sharing the process, even if drain fails. */
+  async forceClose(): Promise<void> {
+    this.announceExit("exited");
+    await this.close();
   }
 }

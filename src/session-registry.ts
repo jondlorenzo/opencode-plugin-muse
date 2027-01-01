@@ -272,6 +272,12 @@ export class LiveSession {
   private readonly converter = new StreamConverter();
   private controller: ReadableStreamDefaultController<LanguageModelV3StreamPart> | null = null;
   private queue: LanguageModelV3StreamPart[] = [];
+  // Keep metadata off the wire. A queued call can precede its start ack, so
+  // also remember whether a turn ended while we waited for a controller.
+  private turnEnds = 0;
+  private readonly buffered = new WeakMap<LanguageModelV3StreamPart, {
+    pending?: PendingCall; definition?: string; turn: string | null; ends: number;
+  }>();
   private turnActive = false;
   private currentTurnId: string | null = null;
   private lastTerminalId: string | null = null;
@@ -663,6 +669,7 @@ export class LiveSession {
     if (value && turnId === this.lastTerminalId) return;
     // A new turn starts a new tool-call count.
     if (value && !this.turnActive) this.turnToolCalls = 0;
+    if (!value) this.turnEnds++;
     this.turnActive = value;
     this.currentTurnId = value ? (turnId ?? null) : null;
   }
@@ -773,16 +780,59 @@ export class LiveSession {
     }
   }
 
-  private enqueue(part: LanguageModelV3StreamPart): void {
+  private enqueue(part: LanguageModelV3StreamPart): boolean {
     if (this.controller) {
       try {
         this.controller.enqueue(part);
-        return;
+        if (part.type === "tool-call") this.handedOffCalls.add(part.toolCallId);
+        return true;
       } catch {
         // The controller closed between the check and the enqueue.
       }
     }
-    if (this.queue.length < 10_000) this.queue.push(part);
+    if (this.queue.length >= 10_000) return false;
+    if (part.type === "tool-call") {
+      const tool = this.toolsRef.current.find(t => t.name === part.toolName);
+      this.buffered.set(part, {
+        pending: this.pending.get(part.toolCallId), definition: tool && toolFingerprint([tool]),
+        turn: this.currentTurnId, ends: this.turnEnds,
+      });
+    }
+    this.queue.push(part);
+    return true;
+  }
+
+  private unavailable(): string | undefined {
+    if (this.closed) return "the session was closed";
+    if (this.muse.hostExited) return "the host exited";
+    if (this.muse.hostEnding) return "the host is closing";
+  }
+
+  private withdraw(id: string, reason: string): void {
+    this.rejectPending(id, new Error(`Tool request withdrawn: ${reason}. It did not run.`));
+  }
+
+  rejectPending(id: string, error: Error): void {
+    const pending = this.pending.get(id);
+    this.pending.delete(id);
+    this.handedOffCalls.delete(id);
+    this.journalCalls.delete(id); // No tool result to record as DONE.
+    pending?.reject(error);
+  }
+
+  private staleReason(part: Extract<LanguageModelV3StreamPart, { type: "tool-call" }>): string | undefined {
+    const unavailable = this.unavailable();
+    if (unavailable) return unavailable;
+    const saved = this.buffered.get(part);
+    if (!saved?.pending || saved.pending !== this.pending.get(part.toolCallId) || saved.pending.name !== part.toolName) {
+      return "cancelled before delivery";
+    }
+    if (saved.ends !== this.turnEnds || (saved.turn !== null && saved.turn !== this.currentTurnId)) {
+      return "turn ended before delivery";
+    }
+    const tool = this.toolsRef.current.find(t => t.name === part.toolName);
+    if (!tool) return "tool no longer offered";
+    if (saved.definition !== toolFingerprint([tool])) return "tool definition changed";
   }
 
   /**
@@ -797,9 +847,28 @@ export class LiveSession {
     this.stepEnded = false;
     const queue = this.queue;
     this.queue = [];
-    let finished = false;
-    for (const part of queue) {
+    let finished = false, delivered = false, withdrawn = false;
+    for (let part of queue) {
       try {
+        if (part.type === "tool-call") {
+          const reason = this.staleReason(part);
+          if (reason) {
+            if (this.buffered.get(part)?.pending === this.pending.get(part.toolCallId)) {
+              this.withdraw(part.toolCallId, reason);
+            }
+            // An empty step makes OpenCode ask for another continuation.
+            const id = `withdrawn-${part.toolCallId}`;
+            controller.enqueue({ type: "text-start", id });
+            controller.enqueue({ type: "text-delta", id, delta: `${part.toolName} was not delivered and not run: ${reason}.\n` });
+            controller.enqueue({ type: "text-end", id });
+            withdrawn = true;
+            continue;
+          }
+          delivered = true;
+        }
+        if (part.type === "finish" && part.finishReason.unified === "tool-calls" && withdrawn && !delivered) {
+          part = { ...part, finishReason: { unified: "stop", raw: "stop" } };
+        }
         controller.enqueue(part);
       } catch {
         this.controller = null;
@@ -808,7 +877,11 @@ export class LiveSession {
       if (part.type === "finish") finished = true;
       if (part.type === "tool-call") this.handedOffCalls.add(part.toolCallId);
     }
-    if (!finished && this.turnActive) return;
+    if (withdrawn && !delivered && this.parkTimer) {
+      clearTimeout(this.parkTimer);
+      this.parkTimer = null;
+    }
+    if (!finished && this.turnActive && !this.unavailable()) return;
     this.controller = null;
     if (!finished) {
       // A terminal that landed between steps merged usage but skipped its
@@ -923,6 +996,8 @@ export class LiveSession {
    * leaves the call `INTENT`, which is still unresolved and therefore unknown.
    */
   emitToolCall(call: { toolCallId: string; toolName: string; input: unknown }): void {
+    const unavailable = this.unavailable();
+    if (unavailable) return this.withdraw(call.toolCallId, unavailable);
     let record: JournalCall | undefined;
     if (this.journal) {
       try {
@@ -940,13 +1015,13 @@ export class LiveSession {
       }
     }
     this.turnToolCalls += 1;
-    if (this.controller) this.handedOffCalls.add(call.toolCallId);
-    this.enqueue({
+    const queued = this.enqueue({
       type: "tool-call",
       toolCallId: call.toolCallId,
       toolName: call.toolName,
       input: typeof call.input === "string" ? call.input : JSON.stringify(call.input),
     });
+    if (!queued) return this.withdraw(call.toolCallId, "the stream buffer was full");
     if (record) {
       const list = this.journalCalls.get(call.toolCallId);
       if (list === undefined) this.journalCalls.set(call.toolCallId, [record]);
@@ -1172,15 +1247,7 @@ export class LiveSession {
    * step: closing a turn must not rewrite what no step has seen yet.
    */
   rejectHandedOff(error: Error): void {
-    for (const toolCallId of this.unresolvedHandedOff()) {
-      const pending = this.pending.get(toolCallId);
-      if (pending === undefined) continue;
-      this.pending.delete(toolCallId);
-      this.handedOffCalls.delete(toolCallId);
-      // A rejected call has no result, so its journal row stays unresolved.
-      this.journalCalls.delete(toolCallId);
-      pending.reject(error);
-    }
+    for (const id of this.unresolvedHandedOff()) this.rejectPending(id, error);
   }
 
   async close(): Promise<void> {
@@ -1588,10 +1655,7 @@ export class MuseSessionRegistry {
           // The opencode-side tool cannot be aborted from here, but the wait
           // can: release the parked call so it does not leak. The caller sees
           // the rejection and sends no result for the cancelled request.
-          const onAbort = () => {
-            current.pending.delete(id);
-            reject(new Error("Tool call cancelled"));
-          };
+          const onAbort = () => current.rejectPending(id, new Error("Tool call cancelled"));
           const cleanup = () => call.signal?.removeEventListener("abort", onAbort);
           current.pending.set(id, {
             id,
@@ -1694,6 +1758,12 @@ export class MuseSessionRegistry {
     return this.sessions.get(openCodeSessionId);
   }
 
+  /** Withdraw a failed start without closing a newer session or losing its journal. */
+  discard(id: string, live: LiveSession): void {
+    if (this.sessions.get(id) === live) this.sessions.delete(id);
+    void live.close().catch(() => undefined);
+  }
+
   async close(openCodeSessionId: string): Promise<void> {
     // An open in flight must land before the close looks: a close that ran
     // between the `get`'s check and its set left a live session nobody closes.
@@ -1783,6 +1853,7 @@ export class MuseSessionRegistry {
         })(),
         session.startTurn({
           turnId: `oneoff_turn_${Date.now()}`,
+          signal,
           message: { content },
         }),
       ]), 120_000, signal, "one-off turn");
