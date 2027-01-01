@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Per-activation Muse model cache. Earlier hashes: docs/provenance.md.
-EXPECTED=1adc5fe55a230fe055b1a541b74725259ff966a74cf0f9f6c8dfa34e9c3f9327
+# Per-host command admission and tool delivery. Earlier hashes: docs/provenance.md.
+EXPECTED=e09b0c17c183755f4edf3cd036bbbf677e72ece7c6ef9e871654544c149fb9f5
 
 [[ -f package-lock.json ]] || { echo "missing package-lock.json" >&2; exit 1; }
 

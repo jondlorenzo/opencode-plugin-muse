@@ -15,6 +15,31 @@ the native-history default are not promised.
 
 ## Tested versions
 
+### 1.7.3: parallel requests and cancellation
+
+With Muse SDK 1.5.5 and the CLI's echo provider, three bursts of 64
+sessions completed on Linux (WSL2) at host capacity four. The same
+candidate passed 12-session tests on Linux with CLI 1.4.14 and on Windows
+with CLI 1.4.25 and 1.5.5. These tests cover command submission and
+cleanup. They do not measure inference speed or account limits.
+
+Each host can have 64 requests waiting for admission. The bridge reads
+the host process's capacity setting as a hint and leaves it unchanged.
+An open session still consumes a file descriptor. If the CLI adds native
+scheduling, retest cold starts, interactive turns during a burst, cancellation
+and confirmed releases with bridge scheduling disabled before removing it.
+
+SDK 1.5.5 exposes an internal check just before a transport write. The
+bridge uses it when available for turn starts and follow-ups. If the SDK
+removes it, cancellation still stops queued work and retries during backoff,
+but a frame already waiting inside the SDK can go out. Once the transport
+accepts a frame, even an acknowledged interrupt can race with completion.
+
+OpenCode 2.7.0 retried a thrown provider error after a lost acknowledgement.
+The bridge now returns a visible warning with an `error` finish. A headless
+run can exit with status zero in this case. Check the response before
+assuming the work completed.
+
 ### 1.7.2: plugin updates in a running server
 
 OpenCode 2.7.0 could reuse an Ember model after the plugin that created it
