@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.7.3
+
+- Muse Bridge now queues bursts of session opens, closes and turn starts
+  on each Muse host. Interrupts and approval replies can go through while
+  other requests wait. Existing Muse capacity settings still apply.
+- Cancelling a request during attachment preparation or while it waits
+  in the queue prevents the turn from starting. The bridge also drops
+  buffered tool calls if the request was cancelled, the session ended
+  or the tool definition changed before delivery.
+- If Muse may have accepted a request but the reply was lost, the bridge
+  warns you to check the result before trying again.
+- When the watchdog shuts down a stalled host, other sessions on that
+  host now report the failure. If Muse cannot confirm that it released
+  a session, the log explains how to reopen it safely.
+
 ## 1.7.2
 
 - Updating Muse Bridge in a running OpenCode server could leave Ember

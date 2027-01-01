@@ -292,6 +292,7 @@ function listening(url: string): Promise<boolean> {
 function bareHost(options: {
   exited: Promise<unknown>;
   closed?: Promise<void>;
+  connectionClose?: () => Promise<void>;
   onExit?: (reason: string) => void;
   child?: { close?: () => Promise<unknown> };
 }): MuseHost {
@@ -305,13 +306,17 @@ function bareHost(options: {
     resolveGone = resolve;
   });
   const bare = Object.create(MuseHost.prototype) as MuseHost;
+  const stopController = new AbortController();
   Object.assign(bare as unknown as Record<string, unknown>, {
     connection: {
       onNotification: () => {},
       onServerRequest: () => {},
-      close: async () => {},
+      close: options.connectionClose ?? (async () => {}),
       closed: options.closed ?? new Promise<void>(() => {}),
     },
+    stopController,
+    stopped: stopController.signal,
+    exitAnnounced: false,
     initializeResult: {},
     fingerprintWarning: undefined,
     exited: options.exited,
@@ -341,6 +346,95 @@ describe("a host that dies mid-session", () => {
     await host.close();
     resolveExit();
     await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(reported).toEqual([]);
+  });
+
+  test("a clean close aborts `stopped` and resolves `gone` before the drain finishes", async () => {
+    const gate = Promise.withResolvers<void>();
+    const reported: string[] = [];
+    const host = bareHost({
+      exited: new Promise(() => {}),
+      connectionClose: async () => {
+        await gate.promise;
+      },
+      onExit: (reason) => reported.push(reason),
+    });
+
+    const closing = host.close();
+    // Admission tied to `stopped` and the adapter's cache drop on `gone`
+    // must not wait out a slow connection close.
+    expect(host.stopped.aborted).toBe(true);
+    expect(await Promise.race([host.gone, Bun.sleep(10).then(() => "pending")])).toBe("exited");
+    expect(reported).toEqual([]);
+
+    gate.resolve();
+    await closing;
+    expect(reported).toEqual([]);
+  });
+
+  test("a clean close whose connection close fails still resolves `gone`", async () => {
+    const reported: string[] = [];
+    const host = bareHost({
+      exited: new Promise(() => {}),
+      connectionClose: async () => {
+        throw new Error("drain failed");
+      },
+      onExit: (reason) => reported.push(reason),
+    });
+
+    await expect(host.close()).rejects.toThrow("drain failed");
+    expect(host.stopped.aborted).toBe(true);
+    expect(await host.gone).toBe("exited");
+    expect(reported).toEqual([]);
+  });
+
+  test("a forced close reports the exit exactly once, even when closing fails", async () => {
+    let resolveExit = (_value: unknown) => {};
+    const exited = new Promise((resolve) => {
+      resolveExit = resolve;
+    });
+    const reported: string[] = [];
+    const host = bareHost({
+      exited,
+      connectionClose: async () => {
+        throw new Error("drain failed");
+      },
+      onExit: (reason) => reported.push(reason),
+    });
+
+    const forcing = host.forceClose();
+    // Sinks, `gone` and `stopped` settle at the start, before the close
+    // that is about to fail is even awaited.
+    expect(host.stopped.aborted).toBe(true);
+    expect(reported).toEqual(["exited"]);
+    await expect(forcing).rejects.toThrow("drain failed");
+    expect(await host.gone).toBe("exited");
+
+    // Neither a second forced close nor the real exit reports it again.
+    await host.forceClose();
+    resolveExit({});
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(reported).toEqual(["exited"]);
+  });
+
+  test("a forced close during a clean close does not turn it into a crash", async () => {
+    const gate = Promise.withResolvers<void>();
+    const reported: string[] = [];
+    const host = bareHost({
+      exited: new Promise(() => {}),
+      connectionClose: async () => {
+        await gate.promise;
+      },
+      onExit: (reason) => reported.push(reason),
+    });
+
+    const closing = host.close();
+    const forcing = host.forceClose();
+    expect(host.stopped.aborted).toBe(true);
+    gate.resolve();
+    await Promise.all([closing, forcing]);
+
+    expect(await host.gone).toBe("exited");
     expect(reported).toEqual([]);
   });
 
@@ -894,6 +988,42 @@ describe("the tool-call durability journal", () => {
       expect(first).not.toHaveProperty("input");
       expect(first).not.toHaveProperty("output");
       expect(journal.read().rows.map((row) => row.phase)).toEqual(["INTENT", "ARMED", "DONE"]);
+    } finally {
+      await live.close();
+    }
+  });
+
+  test("a buffered call dropped at delivery stays unresolved in the journal, with no DONE row", async () => {
+    const backend = new MemoryJournalBackend();
+    const journal = journalFor("oc-journal-dropped", backend);
+    const live = liveWithJournal("oc-journal-dropped", journal);
+    try {
+      live.setTools([{ name: "lookup", inputSchema: { type: "object" } }]);
+      live.setActiveTurn(true, "t1");
+      let rejection: Error | undefined;
+      live.pending.set("tc-dropped", {
+        id: "tc-dropped",
+        name: "lookup",
+        input: { q: "x" },
+        resolve: () => {},
+        reject: (error) => {
+          rejection = error;
+        },
+      });
+      live.emitToolCall({ toolCallId: "tc-dropped", toolName: "lookup", input: { q: "x" } });
+      // The tool is withdrawn while the part sits buffered, so delivery drops it.
+      live.setTools([]);
+      live.endStep("tool-calls");
+
+      const { parts, controller } = captureParts();
+      live.attach(controller);
+      expect(parts.some((part) => part.type === "tool-call")).toBe(false);
+      expect(rejection?.message).toContain("did not run");
+      expect(live.pendingCount()).toBe(0);
+      // No result was observed, so no DONE is written: INTENT/ARMED stay
+      // unresolved, the honest state for a call that never ran.
+      expect(journal.read().rows.map((row) => row.phase)).toEqual(["INTENT", "ARMED"]);
+      expect(journal.unresolved()).toHaveLength(1);
     } finally {
       await live.close();
     }

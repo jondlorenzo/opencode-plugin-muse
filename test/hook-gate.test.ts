@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HarnessError } from "../src/contract/index.js";
+import { HostAdmission } from "../src/admission.js";
 import {
   blockingHooks,
   forgetHookTrust,
@@ -304,6 +305,23 @@ describe("hook gate", () => {
 });
 
 describe("session creation", () => {
+  test("a project hook added while waiting for admission is checked before use", async () => {
+    delete process.env[PROJECT_HOOKS_ENV];
+    const cwd = await mkdtemp(join(tmpdir(), "muse-hook-ws-"));
+    const rows: HookRow[] = [];
+    const { host, commands } = fakeHost(rows);
+    const admission = new HostAdmission("1");
+    const hold = Promise.withResolvers<void>();
+    const busy = admission.run("turn", new AbortController().signal, () => hold.promise);
+    const opening = MuseHarnessSession.create({ ...host, admission }, { sessionId: "oc", cwd });
+    expect(commands).toHaveLength(0);
+    rows.push(PROJECT_ROW);
+    hold.resolve();
+    await busy;
+    await expect(opening).rejects.toMatchObject({ code: "containment_breach" });
+    expect(commands.map(c => c.method)).toEqual(["session/start", "session/leave"]);
+  });
+
   test("refuses before any turn and leaves the native session", async () => {
     const root = await mkdtemp(join(tmpdir(), "muse-hook-ws-"));
     delete process.env[PROJECT_HOOKS_ENV];

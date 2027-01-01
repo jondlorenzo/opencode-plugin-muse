@@ -38,7 +38,7 @@ opencode models
 
 With `@latest`, [OpenCode checks for updates](https://opencode.ai/docs/plugins)
 at startup and every 24 hours. To pin a release, replace `@latest` with
-`@1.7.2`. If you already have a plugin entry in `opencode.jsonc`, edit
+`@1.7.3`. If you already have a plugin entry in `opencode.jsonc`, edit
 it in place.
 
 Once `opencode models` lists `muse/muse-ember-1.1`, you can
@@ -285,7 +285,7 @@ Run the doctor from a trusted workspace with Node 22+ (no Bun required).
 It checks the installation and shows rolling and weekly usage when available.
 
 ```bash
-npx --package=@jonathand34/opencode-plugin-muse@1.7.2 -- opencode-plugin-muse-doctor
+npx --package=@jonathand34/opencode-plugin-muse@1.7.3 -- opencode-plugin-muse-doctor
 ```
 
 - `Muse Location disposed` after a plugin update: finish pending permission
@@ -308,6 +308,10 @@ npx --package=@jonathand34/opencode-plugin-muse@1.7.2 -- opencode-plugin-muse-do
 - Headless runs: `opencode run` needs one entry, `steps` > 1. `steps` is
   OpenCode's per-agent ceiling, unset by default. One step = one request;
   N calls need N+1.
+- If Muse says a turn may have run, check its history and any files or
+  services the tools could have changed before sending the request again.
+- `EMFILE` during a burst: run fewer agents at once. Each open session
+  needs a local tool connection.
 - Turn stops responding: a silent host is ended: 900 s no first frame or
   180 s silence fails the turn; next turn resumes the same native
   session. Warning at 90 s; `0` disables each budget.

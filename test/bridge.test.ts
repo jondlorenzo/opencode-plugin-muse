@@ -18,6 +18,17 @@ function rpc(url: string, token: string, body: unknown): Promise<Response> {
 }
 
 describe("tool bridge", () => {
+  test("concurrent sessions cannot use each other's bearer token", async () => {
+    const bridge = { listTools: () => [], callTool: async () => ({ content: [] }) };
+    const [left, right] = await Promise.all([startToolBridgeServer(bridge), startToolBridgeServer(bridge)]);
+    try {
+      const replies = await Promise.all([rpc(left.url, right.token, {}), rpc(right.url, left.token, {})]);
+      expect(replies.map(r => r.status)).toEqual([401, 401]);
+    } finally {
+      await Promise.all([left.close(), right.close()]);
+    }
+  });
+
   test("binds loopback and rejects requests without the bearer token", async () => {
     const started = await startToolBridgeServer({
       listTools: () => [],

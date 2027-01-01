@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { LanguageModelV3CallOptions } from "@ai-sdk/provider";
+import type { LanguageModelV3CallOptions, LanguageModelV3StreamResult } from "@ai-sdk/provider";
 import { MspError, ProtocolError } from "@muse-code/sdk";
 import { MuseHarnessAdapter } from "../src/adapter.js";
 import type { MuseNotification } from "../src/host.js";
@@ -179,6 +179,14 @@ function steerSucceeded(text: string, applied: string[], ctx: Context): Promise<
   return Promise.resolve({ status: "accepted" });
 }
 
+async function expectFailedStep(step: Outcome<LanguageModelV3StreamResult>) {
+  if (step.status !== "resolved") throw new Error(`Missing step: ${step.status}`);
+  const parts = await Array.fromAsync(step.value.stream);
+  expect(parts.at(-1)).toMatchObject({ type: "finish", finishReason: { unified: "error" } });
+  expect(parts.some(p => p.type === "text-delta" && p.delta.includes("could not confirm"))).toBe(true);
+  expect(parts.some(p => p.type === "error" || p.type === "tool-call")).toBe(false);
+}
+
 describe("turn/steer acknowledgement ambiguity", () => {
   test("(a) a proven-unsent MspError falls through to exactly one start", async () => {
     const stack = buildModel({
@@ -238,7 +246,7 @@ describe("turn/steer acknowledgement ambiguity", () => {
       stack.model.doStream(request([system, first, working, second])),
     );
 
-    expect(secondStep.status).toBe("rejected");
+    await expectFailedStep(secondStep);
     expect(stack.appliedSteer).toEqual(["second"]);
     expect(stack.commands.filter((entry) => entry.method === "turn/steer")).toHaveLength(1);
     // The whole regression: one applied effect, never a second turn.
@@ -300,7 +308,7 @@ describe("turn/steer acknowledgement ambiguity", () => {
     );
     const elapsed = Date.now() - startedAt;
 
-    expect(secondStep.status).toBe("rejected");
+    await expectFailedStep(secondStep);
     expect(elapsed).toBeGreaterThanOrEqual(10);
     expect(elapsed).toBeLessThan(300);
     expect(stack.appliedSteer).toEqual(["second"]);
@@ -363,7 +371,7 @@ describe("turn/steer acknowledgement ambiguity", () => {
         300,
       );
 
-      expect(secondStep.status).toBe("rejected");
+      await expectFailedStep(secondStep);
       // One steer attempt, one applied effect, and no second start: a replay
       // would have to prove the first attempt delivered nothing, and an
       // ambiguous failure proves nothing.

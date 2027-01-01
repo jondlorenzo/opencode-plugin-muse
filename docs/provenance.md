@@ -255,6 +255,15 @@ session registry has closed. The 224-file provider build hashes to:
 1adc5fe55a230fe055b1a541b74725259ff966a74cf0f9f6c8dfa34e9c3f9327
 ```
 
+In 1.7.3, `0349f36` limits concurrent submissions on each host and
+checks buffered tool requests before OpenCode receives them. A watchdog
+shutdown now reaches every session on the host. The 228-file provider
+build hashes to:
+
+```text
+e09b0c17c183755f4edf3cd036bbbf677e72ece7c6ef9e871654544c149fb9f5
+```
+
 `bash scripts/repro.sh` checks this hash. The release gate also
 builds the doctor, installs the tarball in a clean directory, and runs
 the packaged doctor offline under Node with an empty `PATH`.
